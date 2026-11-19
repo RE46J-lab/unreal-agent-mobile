@@ -9,12 +9,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
+
+	"github.com/unreallabsai/unreal-agent/harness/host/gateway"
+	"github.com/unreallabsai/unreal-agent/harness/session"
 )
 
 // mobileErrorReply is the shared error body of every route (4.3).
@@ -26,6 +32,97 @@ type mobileErrorReply struct {
 // mobileSessionsReply is the body of GET /sessions (6.1).
 type mobileSessionsReply struct {
 	Sessions []mobileSessionView `json:"sessions"`
+}
+
+// mobileOpenReply is the body of POST /sessions/{id}/open (6.3).
+type mobileOpenReply struct {
+	ID string `json:"id"`
+}
+
+// mobileBridge is the state of the bridge: the http.Handler of every route,
+// holding one client per socket and one view per opened session (12).
+type mobileBridge struct {
+	home   string
+	output io.Writer
+
+	// Hooks the tests replace (12).
+	binary    func(home string) (string, []string, error)
+	keepalive time.Duration
+	approval  time.Duration
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	clients map[string]*gateway.Client
+	views   map[string]*mobileView
+}
+
+// newMobileBridge builds the bridge with the defaults of 12.
+func newMobileBridge(home string, output io.Writer) *mobileBridge {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &mobileBridge{
+		home:   home,
+		output: output,
+		// 5.3: the wrapper's own binary, read only when a Host is started.
+		binary: func(home string) (string, []string, error) {
+			binary, err := mobileHostBinary(home)
+			return binary, nil, err
+		},
+		keepalive: 15 * time.Second, // 9.6
+		approval:  time.Second,      // 7.4
+		ctx:       ctx,
+		cancel:    cancel,
+		clients:   map[string]*gateway.Client{},
+		views:     map[string]*mobileView{},
+	}
+}
+
+// client returns the one client of a socket (5.5).
+func (b *mobileBridge) client(socket string) *gateway.Client {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if client, ok := b.clients[socket]; ok {
+		return client
+	}
+	client := gateway.NewClient(socket)
+	b.clients[socket] = client
+	return client
+}
+
+// view returns the view of a session ID, or nil when it was not opened.
+func (b *mobileBridge) view(id string) *mobileView {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.views[id]
+}
+
+// keepView returns the view of a session, creating it on the first open (6.1).
+func (b *mobileBridge) keepView(target mobileTarget, client *gateway.Client) *mobileView {
+	id := target.state + "." + target.name
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if view, ok := b.views[id]; ok {
+		return view
+	}
+	view := mobileNewView(b.ctx, id, session.ID(target.name), client, b.approval)
+	b.views[id] = view
+	return view
+}
+
+// close stops every view and closes every client; the Host and its sessions
+// keep running (7.2).
+func (b *mobileBridge) close() {
+	b.cancel()
+	b.mu.Lock()
+	views, clients := maps.Clone(b.views), maps.Clone(b.clients)
+	b.mu.Unlock()
+	for _, view := range views {
+		view.stop()
+	}
+	for _, client := range clients {
+		client.Close()
+	}
 }
 
 // runMobile serves the mobile bridge on the loopback interface until ctx is
@@ -53,7 +150,9 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 	if _, err = fmt.Fprintln(output, "listening on http://"+listener.Addr().String()); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: newMobileHandler(home, output)}
+	bridge := newMobileHandler(home, output).(*mobileBridge)
+	defer bridge.close()
+	server := &http.Server{Handler: bridge}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	select {
@@ -100,24 +199,139 @@ func mobileHome(getenv func(string) string) (string, error) {
 
 // newMobileHandler builds the HTTP routes for the bridge (4).
 func newMobileHandler(home string, output io.Writer) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/sessions" {
-			mobileReply(w, output, http.StatusNotFound, mobileErrorReply{Error: "not_found", Message: "この経路はありません"})
-			return
-		}
+	return newMobileBridge(home, output)
+}
+
+// ServeHTTP routes the four paths of 3章.
+func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/sessions" {
 		if r.Method != http.MethodGet {
-			mobileReply(w, output, http.StatusMethodNotAllowed, mobileErrorReply{Error: "method_not_allowed", Message: "この経路では GET だけを使えます"})
+			mobileReply(w, b.output, http.StatusMethodNotAllowed, mobileErrorReply{Error: "method_not_allowed", Message: "この経路では GET だけを使えます"})
 			return
 		}
-		sessions, err := mobileListSessions(r.Context(), home)
-		if err != nil {
-			// Details stay on the output; the body carries no paths (4.3).
-			fmt.Fprintf(output, "mobile: building the session list failed: %v\n", err)
-			mobileReply(w, output, http.StatusInternalServerError, mobileErrorReply{Error: "ledger_failed", Message: "セッションの一覧を作れませんでした"})
-			return
+		b.serveSessions(w, r)
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/sessions/"); ok {
+		if id, action, found := strings.Cut(rest, "/"); found && id != "" {
+			switch action {
+			case "open":
+				b.serveOpen(w, r, id)
+				return
+			case "stream":
+				b.serveStream(w, r, id)
+				return
+			case "history":
+				b.serveHistory(w, r, id)
+				return
+			}
 		}
-		mobileReply(w, output, http.StatusOK, mobileSessionsReply{Sessions: mobileSessionViews(sessions)})
-	})
+	}
+	mobileReply(w, b.output, http.StatusNotFound, mobileErrorReply{Error: "not_found", Message: "この経路はありません"})
+}
+
+// serveSessions answers GET /sessions, unchanged from stage 1 (11).
+func (b *mobileBridge) serveSessions(w http.ResponseWriter, r *http.Request) {
+	sessions, err := mobileListSessions(r.Context(), b.home)
+	if err != nil {
+		// Details stay on the output; the body carries no paths (4.3).
+		fmt.Fprintf(b.output, "mobile: building the session list failed: %v\n", err)
+		mobileReply(w, b.output, http.StatusInternalServerError, mobileErrorReply{Error: "ledger_failed", Message: "セッションの一覧を作れませんでした"})
+		return
+	}
+	mobileReply(w, b.output, http.StatusOK, mobileSessionsReply{Sessions: mobileSessionViews(sessions)})
+}
+
+// serveOpen answers POST /sessions/{id}/open (6).
+func (b *mobileBridge) serveOpen(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodPost {
+		mobileReply(w, b.output, http.StatusMethodNotAllowed, mobileErrorReply{Error: "method_not_allowed", Message: "この経路では POST だけを使えます"})
+		return
+	}
+	if err := b.open(r, id); err != nil {
+		b.fail(w, r, err)
+		return
+	}
+	mobileReply(w, b.output, http.StatusOK, mobileOpenReply{ID: id})
+}
+
+// open runs the steps of 6.1 up to a running session and its view.
+func (b *mobileBridge) open(r *http.Request, id string) error {
+	state, name, err := mobileParseID(id)
+	if err != nil {
+		return err
+	}
+	target, err := mobileFindTarget(r.Context(), b.home, state, name)
+	if err != nil {
+		return err
+	}
+	client, err := b.ensureHost(r.Context(), target)
+	if err != nil {
+		return err
+	}
+	if err = mobileOpenSession(r.Context(), client, session.ID(name)); err != nil {
+		return err
+	}
+	b.keepView(target, client)
+	return nil
+}
+
+// fail keeps the cause on the output and writes the error reply of 3章. A
+// request that was cut ends without an answer (5.5).
+func (b *mobileBridge) fail(w http.ResponseWriter, r *http.Request, err error) {
+	fmt.Fprintf(b.output, "mobile: %s %s failed: %v\n", r.Method, r.URL.Path, err)
+	if r.Context().Err() != nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	status, reply := mobileErrorReplyFor(err)
+	mobileReply(w, b.output, status, reply)
+}
+
+// mobileFailure is an internal failure carrying the code of 3章. The handler
+// is the one place that turns the code into a status and a message.
+type mobileFailure struct {
+	code  string
+	cause error
+}
+
+func (e *mobileFailure) Error() string {
+	if e.cause == nil {
+		return e.code
+	}
+	return e.code + ": " + e.cause.Error()
+}
+
+func (e *mobileFailure) Unwrap() error { return e.cause }
+
+// mobileFail builds the internal failure of a code.
+func mobileFail(code string, cause error) error { return &mobileFailure{code: code, cause: cause} }
+
+// mobileErrorTable is the one place a code becomes a status and a message (3).
+var mobileErrorTable = map[string]struct {
+	status  int
+	message string
+}{
+	"invalid_id":        {http.StatusBadRequest, "セッションの指定が正しくありません"},
+	"invalid_before":    {http.StatusBadRequest, "履歴の位置の指定が正しくありません"},
+	"session_not_found": {http.StatusNotFound, "セッションが見つかりません"},
+	"config_missing":    {http.StatusConflict, "PC でこのワークスペースを一度開いてください"},
+	"host_mismatch":     {http.StatusConflict, "別の設定で起動中です。PC で確認してください"},
+	"session_in_use":    {http.StatusConflict, "別の画面で使用中です"},
+	"not_open":          {http.StatusConflict, "先にセッションを開いてください"},
+	"host_failed":       {http.StatusBadGateway, "Host を起動できませんでした。PC で確認してください"},
+	"open_failed":       {http.StatusBadGateway, "セッションを開けませんでした。PC で確認してください"},
+	"history_failed":    {http.StatusBadGateway, "履歴を読み込めませんでした"},
+}
+
+// mobileErrorReplyFor maps a failure to the wire error of 3章.
+func mobileErrorReplyFor(err error) (int, mobileErrorReply) {
+	var failure *mobileFailure
+	if errors.As(err, &failure) {
+		if entry, ok := mobileErrorTable[failure.code]; ok {
+			return entry.status, mobileErrorReply{Error: failure.code, Message: entry.message}
+		}
+	}
+	return http.StatusInternalServerError, mobileErrorReply{Error: "internal_failed", Message: "ブリッジの内部でエラーが起きました"}
 }
 
 // mobileSessionViews maps the ledger entries to their response shape (6.1).
