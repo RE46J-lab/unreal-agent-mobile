@@ -6,10 +6,34 @@
 import SwiftUI
 
 /// 部品1つを表示する（仕様書 7.3）。
+///
+/// `you` と `agent` の `message` だけ、長押しで「コピー」「共有」を出す（12.6）。
 struct PartRowView: View {
     let part: Part
+    /// 長押しのメニューを出す部品か（12.6）。
+    var canExport = false
+    var onCopy: (() -> Void)?
+    var onShare: (() -> Void)?
 
     var body: some View {
+        if canExport {
+            row
+                .contextMenu {
+                    Button("コピー") {
+                        onCopy?()
+                    }
+                    Button("共有") {
+                        onShare?()
+                    }
+                }
+        } else {
+            row
+        }
+    }
+
+    /// 中身（7.3）。長押しを付けても、表示は変えない。
+    @ViewBuilder
+    private var row: some View {
         switch part.payload {
         case .message(let message):
             MessagePartRow(message: message)

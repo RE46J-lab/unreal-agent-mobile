@@ -5,6 +5,7 @@
 
 import Foundation
 import Observation
+import UIKit
 
 /// チャット画面の状態。開く、つなぐ、つなぎ直す（仕様書 7章、12章）。
 @MainActor
@@ -26,6 +27,46 @@ final class ChatSession {
         case stopped(String)
     }
 
+    /// 送信1回分（11.1）。応答が届かなかったとき、同じ `id` と文で送り直す（11.4）。
+    struct PendingInput: Equatable {
+        /// 送信ごとの UUID（11.1）。
+        var id: String
+        /// 送った行。
+        var text: String
+
+        init(id: String, text: String) {
+            self.id = id
+            self.text = text
+        }
+    }
+
+    /// 送信の状態（11.2、11.4）。
+    enum SendState: Equatable {
+        /// 送信していない。
+        case idle
+        /// 応答を待っている。送信ボタンは押せない（11.2）。
+        case sending
+        /// 応答が届かなかった。同じ `id` と文で送り直せる（11.4）。
+        case failed(PendingInput)
+    }
+
+    /// 上部の帯に出す通知（12.1）。
+    struct Notice: Equatable {
+        var level: NoticeLevel
+        var text: String
+        /// 真なら「/retry で送り直す」を出す（12.1）。
+        var retry: Bool
+        /// 消す時刻。`info` は出してから8秒（12.1）。
+        var deadline: Date?
+
+        init(level: NoticeLevel, text: String, retry: Bool = false, deadline: Date? = nil) {
+            self.level = level
+            self.text = text
+            self.retry = retry
+            self.deadline = deadline
+        }
+    }
+
     let id: String
     let name: String
     private(set) var phase: Phase = .opening
@@ -34,8 +75,29 @@ final class ChatSession {
     private(set) var isLoadingOlder = false
     private(set) var olderError: String?
 
+    /// 入力欄の文。送れたら空にする（11.2）。
+    var inputText = ""
+    /// 送信の状態（11.2、11.4）。
+    private(set) var sendState: SendState = .idle
+    /// 上部の帯に出す通知（12.1）。
+    private(set) var notice: Notice?
+    /// 下から出すシート（12.2）。
+    private(set) var sheet: SheetReply?
+    /// 共有画面に渡す部品（12.4）。
+    private(set) var share: ShareReply?
+    /// 開いているピッカー（12.3）。nil なら閉じている。
+    private(set) var picker: PickerReply?
+    /// `pick` の応答を待っている（12.3）。
+    private(set) var isPicking = false
+    /// `GET /commands` の一覧（11.3）。
+    private(set) var commands: [CommandEntry] = []
+    /// 一覧を読んでいる（11.3）。
+    private(set) var isLoadingCommands = false
+
     private let client: BridgeClient
     private let reconnectDelay: Duration
+    /// `info` の通知を消すまでの秒数（12.1）。
+    private let noticeLifetime: TimeInterval
 
     /// いまのストリームの Task。二重に持たない（7.1）。
     private var streamTask: Task<Void, Never>?
@@ -49,17 +111,21 @@ final class ChatSession {
     private var isForeground = true
     /// `close` の後か。遅れて届いた応答で、ストリームを始め直さない。
     private var isClosed = false
+    /// `info` の通知を消す Task（12.1）。
+    private var noticeTask: Task<Void, Never>?
 
     init(
         client: BridgeClient,
         id: String,
         name: String,
-        reconnectDelay: Duration = .seconds(2)
+        reconnectDelay: Duration = .seconds(2),
+        noticeLifetime: TimeInterval = 8
     ) {
         self.client = client
         self.id = id
         self.name = name
         self.reconnectDelay = reconnectDelay
+        self.noticeLifetime = noticeLifetime
     }
 
     /// 開いて、つなぐ（7.1）。
@@ -138,6 +204,242 @@ final class ChatSession {
         stopStream()
         store.resetAll()
         store.forgetLastEventID()
+    }
+
+    // MARK: - 送信（11.2、11.3、11.4）
+
+    /// 入力欄の文を、新しい UUID で送る（11.2）。
+    ///
+    /// 送信中は送らない。送った時点で入力欄を空にし、応答が届いたら部品を扱う。
+    func send() async {
+        // 送信中は、送信ボタンを押せない（11.2）。
+        guard sendState != .sending else { return }
+        let text = inputText
+        // 空の文は送らない。入力欄の文は、そのまま送る（11.2）。
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        await submit(PendingInput(id: UUID().uuidString, text: text))
+    }
+
+    /// 応答が届かなかった送信を、同じ `id` と文で送り直す（11.4）。
+    func sendAgain() async {
+        guard case .failed(let pending) = sendState else { return }
+        await submit(pending)
+    }
+
+    /// 入力欄の文ではない行を、新しい UUID で送る（11.3、12.1）。
+    ///
+    /// コマンドの一覧から選んだ名前と、通知の「/retry で送り直す」に使う。
+    /// 入力欄の文は変えない（11.3）。
+    func send(line: String) async {
+        // 次の操作で、前の通知は消える（12.1）。
+        dismissNotice()
+        do {
+            let reply = try await client.input(id: id, inputID: UUID().uuidString, text: line)
+            handle(reply)
+        } catch {
+            // コマンドの応答も届かないことがある。文言を通知する（9.3、12.1）。
+            showNotice(level: .warning, text: message(for: error))
+        }
+    }
+
+    /// 決めた ID と文で送り、応答を扱う（11.2、11.4）。
+    private func submit(_ pending: PendingInput) async {
+        // 次の操作で、前の通知は消える（12.1）。
+        dismissNotice()
+        // 送った時点の内容を消す（11.2）。送信中に書き換えた文は消さない。
+        if inputText == pending.text {
+            inputText = ""
+        }
+        sendState = .sending
+        do {
+            let reply = try await client.input(id: id, inputID: pending.id, text: pending.text)
+            sendState = .idle
+            handle(reply)
+        } catch {
+            // 届かなかった。入力欄の文は残し、同じ ID と文で送り直せるようにする（11.4）。
+            if inputText.isEmpty {
+                inputText = pending.text
+            }
+            sendState = .failed(pending)
+        }
+    }
+
+    // MARK: - コマンドの一覧（11.3）
+
+    /// コマンドの一覧を読む。チャット画面を開いたときに読む（11.3）。
+    func loadCommands() async {
+        guard !isLoadingCommands else { return }
+        isLoadingCommands = true
+        defer { isLoadingCommands = false }
+        do {
+            commands = try await client.commands()
+        } catch {
+            // 一覧が読めなくても、入力も送信も続けられる。読めた一覧はそのまま残す（11.3）。
+        }
+    }
+
+    // MARK: - 応答の部品（12章）
+
+    /// 通知を閉じる（12.1）。
+    func dismissNotice() {
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = nil
+    }
+
+    /// シートを閉じる（12.2）。
+    func dismissSheet() {
+        sheet = nil
+    }
+
+    /// 共有画面を閉じる（12.4）。
+    func dismissShare() {
+        share = nil
+    }
+
+    /// `text` をクリップボードに入れ、通知を出す（12.5）。
+    func copyToClipboard(_ text: String) {
+        UIPasteboard.general.string = text
+        showNotice(level: .info, text: "クリップボードに \(text.count) 文字コピーしました")
+    }
+
+    /// 長押しのメニューから「コピー」を選んだ（12.6）。
+    ///
+    /// `GET /sessions/{id}/export?part=<部品の ID>` を読み、届いた本文をクリップボードに入れる（12.5）。
+    /// 409 `not_exportable` なら `message` を通知する（warning）。
+    func copyPart(_ partID: String) async {
+        dismissNotice()
+        do {
+            copyToClipboard(try await client.export(id: id, part: partID))
+        } catch {
+            showExportFailure(error)
+        }
+    }
+
+    /// 長押しのメニューから「共有」を選んだ（12.6）。
+    ///
+    /// `GET /sessions/{id}/export?part=<部品の ID>` を読み、届いた本文で共有画面を開く（12.4）。
+    /// 409 `not_exportable` なら `message` を通知する（warning）。
+    func sharePart(_ partID: String) async {
+        dismissNotice()
+        do {
+            let text = try await client.export(id: id, part: partID)
+            share = ShareReply(title: name, text: text)
+        } catch {
+            showExportFailure(error)
+        }
+    }
+
+    // MARK: - ピッカー（12.3）
+
+    /// 選択肢を選ぶ。`pick` を送る（12.3）。
+    func select(option: Int) async {
+        guard let picker, !isPicking else { return }
+        isPicking = true
+        defer { isPicking = false }
+        dismissNotice()
+        do {
+            handle(pickReply: try await client.pick(id: id, picker: picker.picker, choice: option))
+        } catch {
+            handlePickFailure(error)
+        }
+    }
+
+    /// 「戻る」を押した。`pick` に `back` を付けて送る（12.3）。
+    func pickBack() async {
+        guard let picker, !isPicking else { return }
+        isPicking = true
+        defer { isPicking = false }
+        dismissNotice()
+        do {
+            handle(pickReply: try await client.pickBack(id: id, picker: picker.picker))
+        } catch {
+            handlePickFailure(error)
+        }
+    }
+
+    /// ピッカーを閉じる。ブリッジには何も送らない（12.3）。
+    func dismissPicker() {
+        picker = nil
+    }
+
+    /// `pick` の応答を扱う（12.3）。
+    ///
+    /// `picker` なら同じ画面の中身を置き換える。それ以外なら画面を閉じてから部品を扱う。
+    func handle(pickReply: CommandReply) {
+        // 先に閉じる。ピッカーの応答なら、下の `handle` が同じ画面に置き直す（12.3）。
+        picker = nil
+        handle(pickReply)
+    }
+
+    // MARK: - 応答の部品を扱う（4.5）
+
+    /// 応答の部品1つを扱う（4.5）。
+    private func handle(_ reply: CommandReply) {
+        switch reply {
+        case .sent:
+            // 送れた。何も出さない（11.2）。
+            break
+        case .notice(let notice):
+            showNotice(level: notice.level, text: notice.text, retry: notice.retry)
+        case .picker(let picker):
+            self.picker = picker
+        case .sheet(let sheet):
+            self.sheet = sheet
+        case .share(let share):
+            self.share = share
+        case .clipboard(let clipboard):
+            copyToClipboard(clipboard.text)
+        case .unknown(let fallback):
+            // 知らない種類は、代わりに出す文があれば出す（段階2の仕様書の 9.5）。
+            guard let fallback, !fallback.isEmpty else { return }
+            showNotice(level: .info, text: fallback)
+        }
+    }
+
+    /// 通知を出す（12.1）。`info` は時間で消し、`warning` と `error` は残す。
+    private func showNotice(level: NoticeLevel, text: String, retry: Bool = false) {
+        dismissNotice()
+        // 消す時刻を持つのは `info` だけ（12.1）。
+        notice = Notice(
+            level: level,
+            text: text,
+            retry: retry,
+            deadline: level == .info ? Date().addingTimeInterval(noticeLifetime) : nil
+        )
+        guard level == .info else { return }
+        let lifetime = noticeLifetime
+        noticeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(lifetime))
+            } catch {
+                // 別の通知に置き換わった（12.1）。
+                return
+            }
+            self?.dismissNotice()
+        }
+    }
+
+    /// 409 `picker_changed` か（12.3）。
+    private func isPickerChanged(_ error: Error) -> Bool {
+        guard let bridgeError = error as? BridgeError else { return false }
+        if case .bridge(let status, let code, _) = bridgeError {
+            return status == 409 && code == "picker_changed"
+        }
+        return false
+    }
+
+    /// `pick` の失敗を扱う（12.3）。409 `picker_changed` なら画面を閉じて通知する。
+    private func handlePickFailure(_ error: Error) {
+        if isPickerChanged(error) {
+            picker = nil
+        }
+        showNotice(level: .warning, text: message(for: error))
+    }
+
+    /// 長押しの読み込みの失敗を扱う（12.6）。409 `not_exportable` はその `message` を出す。
+    private func showExportFailure(_ error: Error) {
+        showNotice(level: .warning, text: message(for: error))
     }
 
     // MARK: - ストリーム（10章、12章）
@@ -252,5 +554,13 @@ final class ChatSession {
     /// 表示する文言（9.3）。
     private func message(for error: Error) -> String {
         (error as? BridgeError)?.message ?? BridgeError.decoding.message
+    }
+
+    // MARK: - 長押し（12.6）
+
+    /// 長押しのメニューを出す部品か（12.6）。`you` と `agent` の `message` だけ。
+    func canExport(_ part: Part) -> Bool {
+        guard case .message(let message) = part.payload else { return false }
+        return message.role == "you" || message.role == "agent"
     }
 }

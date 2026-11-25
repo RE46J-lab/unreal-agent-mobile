@@ -21,6 +21,7 @@ import (
 
 	"github.com/unreallabsai/unreal-agent/harness/host/gateway"
 	"github.com/unreallabsai/unreal-agent/harness/session"
+	"github.com/unreallabsai/unreal-agent/internal/usertext"
 )
 
 // mobileErrorReply is the shared error body of every route (4.3).
@@ -37,6 +38,80 @@ type mobileSessionsReply struct {
 // mobileOpenReply is the body of POST /sessions/{id}/open (6.3).
 type mobileOpenReply struct {
 	ID string `json:"id"`
+}
+
+// The kind of each part of a 4.5 response.
+const (
+	mobilePartSent      = "sent"
+	mobilePartNotice    = "notice"
+	mobilePartSheet     = "sheet"
+	mobilePartPicker    = "picker"
+	mobilePartShare     = "share"
+	mobilePartClipboard = "clipboard"
+)
+
+// The levels of a notice (4.5).
+const (
+	mobileLevelInfo    = "info"
+	mobileLevelWarning = "warning"
+	mobileLevelError   = "error"
+)
+
+// mobileSentReply is the part of a chat that reached the Host (4.5).
+type mobileSentReply struct {
+	Kind string `json:"kind"`
+}
+
+// mobileNoticeReply is the notice part of 4.5.
+type mobileNoticeReply struct {
+	Kind  string `json:"kind"`
+	Level string `json:"level"`
+	Text  string `json:"text"`
+	Retry bool   `json:"retry"`
+}
+
+// mobileSheetReply is the sheet part of 4.5.
+type mobileSheetReply struct {
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+// mobilePickerReply is the picker part of 4.5 (6.2).
+type mobilePickerReply struct {
+	Kind      string   `json:"kind"`
+	Picker    string   `json:"picker"`
+	Title     string   `json:"title"`
+	Hint      string   `json:"hint,omitzero"`
+	Options   []string `json:"options"`
+	Selection int      `json:"selection"`
+	Back      bool     `json:"back"`
+}
+
+// mobileShareReply is the share part of 4.5.
+type mobileShareReply struct {
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+// mobileClipboardReply is the clipboard part of 4.5.
+type mobileClipboardReply struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// mobileSent is the part of a chat that reached the Host (4.5).
+func mobileSent() mobileSentReply { return mobileSentReply{Kind: mobilePartSent} }
+
+// mobileNotice builds the notice part of 4.5.
+func mobileNotice(level, text string, retry bool) mobileNoticeReply {
+	return mobileNoticeReply{Kind: mobilePartNotice, Level: level, Text: text, Retry: retry}
+}
+
+// mobileFailureText is the wording of a failed Host exchange (4.6).
+func mobileFailureText(err error, provider string) string {
+	return usertext.Failure("", err.Error(), provider)
 }
 
 // mobileBridge is the state of the bridge: the http.Handler of every route,
@@ -106,6 +181,7 @@ func (b *mobileBridge) keepView(target mobileTarget, client *gateway.Client) *mo
 		return view
 	}
 	view := mobileNewView(b.ctx, id, session.ID(target.name), client, b.approval)
+	view.host = client
 	b.views[id] = view
 	return view
 }
@@ -212,6 +288,14 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveSessions(w, r)
 		return
 	}
+	if r.URL.Path == "/commands" {
+		if r.Method != http.MethodGet {
+			mobileReply(w, b.output, http.StatusMethodNotAllowed, mobileErrorReply{Error: "method_not_allowed", Message: "この経路では GET だけを使えます"})
+			return
+		}
+		b.serveCommands(w, r)
+		return
+	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/sessions/"); ok {
 		if id, action, found := strings.Cut(rest, "/"); found && id != "" {
 			switch action {
@@ -223,6 +307,15 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			case "history":
 				b.serveHistory(w, r, id)
+				return
+			case "input":
+				b.serveInput(w, r, id)
+				return
+			case "pick":
+				b.servePick(w, r, id)
+				return
+			case "export":
+				b.serveExport(w, r, id)
 				return
 			}
 		}
@@ -321,6 +414,11 @@ var mobileErrorTable = map[string]struct {
 	"host_failed":       {http.StatusBadGateway, "Host を起動できませんでした。PC で確認してください"},
 	"open_failed":       {http.StatusBadGateway, "セッションを開けませんでした。PC で確認してください"},
 	"history_failed":    {http.StatusBadGateway, "履歴を読み込めませんでした"},
+	"invalid_input":     {http.StatusBadRequest, "入力が正しくありません"},
+	"invalid_choice":    {http.StatusBadRequest, "選択肢の指定が正しくありません"},
+	"invalid_part":      {http.StatusBadRequest, "部品の指定が正しくありません"},
+	"picker_changed":    {http.StatusConflict, "選択肢が変わりました。コマンドを開き直してください"},
+	"not_exportable":    {http.StatusConflict, "この発言は共有もコピーもできません"},
 }
 
 // mobileErrorReplyFor maps a failure to the wire error of 3章.

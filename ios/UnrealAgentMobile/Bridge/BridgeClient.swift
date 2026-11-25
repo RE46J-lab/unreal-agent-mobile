@@ -71,6 +71,59 @@ nonisolated struct BridgeClient: Sendable {
         return HistoryPage(parts: parts, more: more)
     }
 
+    /// `GET /commands`（仕様書 11.3）。コマンドの一覧を返す。
+    func commands() async throws -> [CommandEntry] {
+        let data = try await fetch(path: ["commands"])
+        do {
+            return try JSONDecoder().decode(CommandList.self, from: data).commands
+        } catch {
+            throw BridgeError.decoding
+        }
+    }
+
+    /// `POST /sessions/{id}/input`（仕様書 11.2、11.4）。
+    ///
+    /// 本文は `{"id": "<UUID>", "text": "<入力した行>"}`。`inputID` は送信1回ごとの UUID で、
+    /// 送り直すときは同じものを使う（11.4）。応答は 4.5 の部品1つ。
+    func input(id: String, inputID: String, text: String) async throws -> CommandReply {
+        try await post(
+            path: ["sessions", id, "input"],
+            body: InputBody(id: inputID, text: text)
+        )
+    }
+
+    /// `POST /sessions/{id}/pick`（仕様書 12.3）。選択肢を選んだときの本文。
+    ///
+    /// 本文は `{"picker": "<ID>", "choice": <数>}`。応答は 4.5 の部品1つ。
+    func pick(id: String, picker: String, choice: Int) async throws -> CommandReply {
+        try await post(
+            path: ["sessions", id, "pick"],
+            body: PickChoiceBody(picker: picker, choice: choice)
+        )
+    }
+
+    /// `POST /sessions/{id}/pick`（仕様書 12.3）。「戻る」の本文。
+    ///
+    /// 本文は `{"picker": "<ID>", "back": true}`。応答は 4.5 の部品1つ。
+    func pickBack(id: String, picker: String) async throws -> CommandReply {
+        try await post(path: ["sessions", id, "pick"], body: PickBackBody(picker: picker))
+    }
+
+    /// `GET /sessions/{id}/export?part=<部品の ID>`（仕様書 8.1、12.6）。
+    ///
+    /// 応答は `{"text": "…"}`。本文を返す。
+    func export(id: String, part: String) async throws -> String {
+        let data = try await fetch(
+            path: ["sessions", id, "export"],
+            query: [URLQueryItem(name: "part", value: part)]
+        )
+        do {
+            return try JSONDecoder().decode(ExportResponse.self, from: data).text
+        } catch {
+            throw BridgeError.decoding
+        }
+    }
+
     /// `GET /sessions/{id}/stream`（段階2の仕様書の 9章）。
     func stream(id: String, lastEventID: String?) -> EventStream {
         var request = URLRequest(url: url(path: ["sessions", id, "stream"]))
@@ -103,6 +156,24 @@ nonisolated struct BridgeClient: Sendable {
         return data
     }
 
+    /// 本文を JSON で送り、応答の部品1つを読む（11.1）。
+    private func post<Body: Encodable>(path: [String], body: Body) async throws -> CommandReply {
+        var request = URLRequest(url: url(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONEncoder().encode(body)
+        } catch {
+            throw BridgeError.decoding
+        }
+        let data = try await fetch(request)
+        do {
+            return try CommandReply.decode(from: data)
+        } catch {
+            throw BridgeError.decoding
+        }
+    }
+
     /// 呼び出しの URL を組み立てる（9.1）。
     private func url(path: [String], query: [URLQueryItem] = []) -> URL {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
@@ -126,5 +197,28 @@ nonisolated struct BridgeClient: Sendable {
 
     private static func escapedPathSegment(_ text: String) -> String {
         text.addingPercentEncoding(withAllowedCharacters: unreservedCharacters) ?? text
+    }
+
+    /// `POST /sessions/{id}/input` の本文（11.1）。
+    private nonisolated struct InputBody: Encodable {
+        var id: String
+        var text: String
+    }
+
+    /// `POST /sessions/{id}/pick` の本文（11.1）。選択肢を選んだとき。
+    private nonisolated struct PickChoiceBody: Encodable {
+        var picker: String
+        var choice: Int
+    }
+
+    /// `POST /sessions/{id}/pick` の本文（11.1）。「戻る」のとき。
+    private nonisolated struct PickBackBody: Encodable {
+        var picker: String
+        var back = true
+    }
+
+    /// `GET /sessions/{id}/export` の応答（8.1）。
+    private nonisolated struct ExportResponse: Decodable {
+        var text: String
     }
 }

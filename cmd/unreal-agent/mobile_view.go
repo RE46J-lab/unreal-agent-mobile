@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui"
 	"github.com/unreallabsai/unreal-agent/harness/host"
+	"github.com/unreallabsai/unreal-agent/harness/inbox"
 	"github.com/unreallabsai/unreal-agent/harness/operation"
 	"github.com/unreallabsai/unreal-agent/harness/permission"
 	"github.com/unreallabsai/unreal-agent/harness/session"
@@ -47,6 +49,15 @@ type mobileReader interface {
 	tui.BackwardReader
 }
 
+// mobileHost is the part of a Host the bridge's commands use (10章). A
+// gateway.Client satisfies it; the tests replace it to drive the pickers and
+// the commands without a Host.
+type mobileHost interface {
+	Submit(ctx context.Context, id session.ID, generation string, input inbox.Input) (host.Receipt, error)
+	Open(ctx context.Context, mode host.Mode, id session.ID) (host.View, error)
+	Extension(ctx context.Context, value jsontext.Value) (jsontext.Value, error)
+}
+
 // mobileView is the display of one opened session (7, 12).
 type mobileView struct {
 	id   string     // <state>.<name>, the ID the app uses
@@ -59,6 +70,9 @@ type mobileView struct {
 
 	reader mobileReader
 	poll   time.Duration
+
+	// host carries the exchange with the Host the commands use (10章).
+	host mobileHost
 
 	ctx      context.Context
 	stopFunc context.CancelFunc
@@ -76,6 +90,44 @@ type mobileView struct {
 	wake    chan struct{}
 	mark    chan struct{}
 	subs    int
+
+	// retry is the input whose send is unknown (5.4).
+	retryMu sync.Mutex
+	retry   mobileRetry
+
+	// picker is the one picker this view has open (6.1).
+	pickMu sync.Mutex
+	picker *mobilePickerState
+}
+
+// mobileRetry is the input whose send may or may not have reached the Host
+// (5.4). /retry sends it again with the same input IDs.
+type mobileRetry struct {
+	inputs []inbox.Input
+}
+
+// The kinds of picker (6.1, 6.4, 7.1, 7.3).
+const (
+	mobilePickerCommand  = "command"
+	mobilePickerProvider = "provider"
+	mobilePickerModel    = "model"
+	mobilePickerEffort   = "effort"
+	mobilePickerExport   = "export"
+)
+
+// mobilePickerState is the one picker a view has open (6.1). data is what the
+// choice needs after the picker: the next stage's lists and revision, the lines
+// the choices run, or the export choices (7章).
+type mobilePickerState struct {
+	id         string
+	kind       string
+	title      string
+	hint       string
+	options    []string
+	selection  int
+	back       bool
+	generation string
+	data       any
 }
 
 // mobileAdopted is the permission state the poll of 7.4 took.
@@ -592,4 +644,101 @@ func (v *mobileView) state() ([]mobilePart, uint64, string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return append([]mobilePart(nil), v.parts...), v.serial, v.epoch
+}
+
+// rememberRetry keeps the input whose send is unknown (5.4).
+func (v *mobileView) rememberRetry(inputs ...inbox.Input) {
+	v.retryMu.Lock()
+	defer v.retryMu.Unlock()
+	v.retry = mobileRetry{inputs: append([]inbox.Input(nil), inputs...)}
+}
+
+// takeRetry returns the input to send again and forgets it (5.4). A failed
+// send puts it back with rememberRetry.
+func (v *mobileView) takeRetry() (mobileRetry, bool) {
+	v.retryMu.Lock()
+	defer v.retryMu.Unlock()
+	retry := v.retry
+	v.retry = mobileRetry{}
+	return retry, len(retry.inputs) != 0
+}
+
+// dropRetry forgets the input of 5.4 after a send reached the Host.
+func (v *mobileView) dropRetry() {
+	v.retryMu.Lock()
+	defer v.retryMu.Unlock()
+	v.retry = mobileRetry{}
+}
+
+// startPicker stores a picker and returns its part (6.1, 6.2).
+func (v *mobileView) startPicker(state *mobilePickerState) mobilePickerReply {
+	if state.id == "" {
+		state.id = mobileNewPickerID()
+	}
+	options := append([]string{}, state.options...)
+	v.pickMu.Lock()
+	v.picker = state
+	v.pickMu.Unlock()
+	return mobilePickerReply{
+		Kind:      mobilePartPicker,
+		Picker:    state.id,
+		Title:     state.title,
+		Hint:      state.hint,
+		Options:   options,
+		Selection: state.selection,
+		Back:      state.back,
+	}
+}
+
+// takePicker returns the open picker with this ID and closes it (6.3).
+func (v *mobileView) takePicker(id string) (*mobilePickerState, bool) {
+	v.pickMu.Lock()
+	defer v.pickMu.Unlock()
+	if v.picker == nil || v.picker.id != id {
+		return nil, false
+	}
+	state := v.picker
+	v.picker = nil
+	return state, true
+}
+
+// dropPicker closes the open picker (6.3).
+func (v *mobileView) dropPicker() {
+	v.pickMu.Lock()
+	defer v.pickMu.Unlock()
+	v.picker = nil
+}
+
+// mobileNewPickerID draws the ID of a picker: 16 hexadecimal digits (6.1).
+func mobileNewPickerID() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+// mobileNewInputID draws the ID of an input the bridge sends for a command
+// chosen in a picker (6.4).
+func mobileNewInputID() inbox.ID { return inbox.ID(mobileRandomID()) }
+
+// mobileRandomID draws a UUID-shaped hex ID.
+func mobileRandomID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	raw[6] = raw[6]&0x0f | 0x40
+	raw[8] = raw[8]&0x3f | 0x80
+	var text [36]byte
+	hex.Encode(text[0:8], raw[0:4])
+	text[8] = '-'
+	hex.Encode(text[9:13], raw[4:6])
+	text[13] = '-'
+	hex.Encode(text[14:18], raw[6:8])
+	text[18] = '-'
+	hex.Encode(text[19:23], raw[8:10])
+	text[23] = '-'
+	hex.Encode(text[24:36], raw[10:16])
+	return string(text[:])
 }

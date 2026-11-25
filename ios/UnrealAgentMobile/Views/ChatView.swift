@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-/// チャットの画面（読むだけ。仕様書 7章）。
+/// チャットの画面（仕様書 7章、11章、12章）。
 struct ChatView: View {
     let client: BridgeClient
     let sessionID: String
@@ -19,10 +19,26 @@ struct ChatView: View {
     @State private var isFollowingBottom = true
     /// 古い履歴を足した後に戻す位置（7.6）。
     @State private var restoreTargetID: String?
+    /// 下から出している画面（11.3、12.2、12.3、12.4）。nil なら閉じている。
+    @State private var bottomSheet: BottomSheet?
+    /// 共有する中身（12.4）。`share` は開いたら閉じるので、ここに写してから出す。
+    @State private var shareContent: ShareReply?
 
     private static let bottomID = "chat.bottom"
     private static let olderHistoryID = "chat.olderHistory"
     private static let draftID = "chat.draft"
+
+    /// 下から出す画面（11.3 の一覧、12.2 のシート、12.3 のピッカー、12.4 の共有）。
+    private enum BottomSheet: String, Identifiable {
+        case commands
+        case reply
+        case picker
+        case share
+
+        var id: String {
+            rawValue
+        }
+    }
 
     init(client: BridgeClient, sessionID: String, sessionName: String) {
         self.client = client
@@ -34,6 +50,7 @@ struct ChatView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            noticeBanner
             ChatStatusBannerView(
                 status: session.store.status,
                 connection: session.connection,
@@ -43,8 +60,22 @@ struct ChatView: View {
                 .padding(.horizontal, 16)
             content
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            CommandComposerView(
+                session: session,
+                onOpenCommands: {
+                    bottomSheet = .commands
+                }
+            )
+        }
+        .sheet(item: $bottomSheet) { kind in
+            sheetContent(kind)
+        }
         .task {
             await session.open()
+        }
+        .task {
+            await session.loadCommands()
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -54,6 +85,24 @@ struct ChatView: View {
                 session.didEnterBackground()
             default:
                 break
+            }
+        }
+        .onChange(of: session.sheet) { _, reply in
+            follow(reply != nil, kind: .reply)
+        }
+        .onChange(of: session.picker) { _, reply in
+            follow(reply != nil, kind: .picker)
+        }
+        .onChange(of: session.share) { _, reply in
+            presentShare(reply)
+        }
+        .onChange(of: bottomSheet) { previous, current in
+            guard let previous, previous != current else {
+                return
+            }
+            closeSheet(previous)
+            if current == nil {
+                showPendingReply()
             }
         }
         .onDisappear {
@@ -76,6 +125,26 @@ struct ChatView: View {
         .padding(.bottom, 8)
     }
 
+    /// 上部の通知の帯（12.1）。
+    @ViewBuilder
+    private var noticeBanner: some View {
+        if let notice = session.notice {
+            NoticeBannerView(
+                notice: notice,
+                onDismiss: {
+                    session.dismissNotice()
+                },
+                onRetry: {
+                    Task {
+                        await session.send(line: "/retry")
+                    }
+                }
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+    }
+
     /// 本体。履歴の部品、`draft`、`approval` の順（7.2）。
     private var content: some View {
         ScrollViewReader { proxy in
@@ -84,7 +153,16 @@ struct ChatView: View {
                     olderHistoryRow
                         .id(Self.olderHistoryID)
                     ForEach(session.store.history) { part in
-                        PartRowView(part: part)
+                        PartRowView(
+                            part: part,
+                            canExport: session.canExport(part),
+                            onCopy: {
+                                copyPart(part)
+                            },
+                            onShare: {
+                                sharePart(part)
+                            }
+                        )
                     }
                     if let draft = session.store.draft {
                         DraftPartRow(draft: draft)
@@ -255,6 +333,123 @@ struct ChatView: View {
     private func retryOpen() {
         Task {
             await session.open()
+        }
+    }
+
+    // MARK: - 下から出す画面（11.3、12.2、12.3、12.4）
+
+    @ViewBuilder
+    private func sheetContent(_ kind: BottomSheet) -> some View {
+        switch kind {
+        case .commands:
+            CommandListSheetView(
+                commands: session.commands,
+                isLoading: session.isLoadingCommands,
+                onSelect: { name in
+                    bottomSheet = nil
+                    // 入力欄の文は変えない（11.3）。
+                    Task {
+                        await session.send(line: name)
+                    }
+                },
+                onClose: {
+                    bottomSheet = nil
+                }
+            )
+        case .reply:
+            if let sheet = session.sheet {
+                ReplySheetView(sheet: sheet) {
+                    bottomSheet = nil
+                }
+            }
+        case .picker:
+            if let picker = session.picker {
+                PickerSheetView(
+                    picker: picker,
+                    isPicking: session.isPicking,
+                    onSelect: { option in
+                        Task {
+                            await session.select(option: option)
+                        }
+                    },
+                    onBack: {
+                        Task {
+                            await session.pickBack()
+                        }
+                    },
+                    onClose: {
+                        // 閉じるだけ。ブリッジには何も送らない（12.3）。
+                        bottomSheet = nil
+                    }
+                )
+            }
+        case .share:
+            if let shareContent {
+                ActivityShareView(title: shareContent.title, text: shareContent.text) {
+                    bottomSheet = nil
+                }
+            }
+        }
+    }
+
+    /// `sheet` と `picker` が届いたかを見て、下から出す（12.2、12.3）。
+    private func follow(_ isPresent: Bool, kind: BottomSheet) {
+        if isPresent {
+            bottomSheet = kind
+        } else if bottomSheet == kind {
+            // 応答で中身が消えた。画面も閉じる。
+            bottomSheet = nil
+        }
+    }
+
+    /// 共有の画面を出す（12.4）。開いたら `dismissShare()`。
+    private func presentShare(_ reply: ShareReply?) {
+        guard let reply else {
+            return
+        }
+        shareContent = reply
+        session.dismissShare()
+        if bottomSheet != .share {
+            bottomSheet = .share
+        }
+    }
+
+    /// 閉じた画面の後始末。
+    private func closeSheet(_ kind: BottomSheet) {
+        switch kind {
+        case .commands:
+            break
+        case .reply:
+            session.dismissSheet()
+        case .picker:
+            session.dismissPicker()
+        case .share:
+            shareContent = nil
+        }
+    }
+
+    /// 閉じた後に、まだ出していない応答があれば出す。
+    private func showPendingReply() {
+        if session.picker != nil {
+            bottomSheet = .picker
+        } else if session.sheet != nil {
+            bottomSheet = .reply
+        }
+    }
+
+    // MARK: - 長押し（12.6）
+
+    /// 長押しのメニューの「コピー」。クリップボードと通知はセッションが扱う（12.5）。
+    private func copyPart(_ part: Part) {
+        Task {
+            await session.copyPart(part.id)
+        }
+    }
+
+    /// 長押しのメニューの「共有」（12.6）。
+    private func sharePart(_ part: Part) {
+        Task {
+            await session.sharePart(part.id)
         }
     }
 }
