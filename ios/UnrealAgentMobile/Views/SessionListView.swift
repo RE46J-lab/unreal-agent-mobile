@@ -3,6 +3,7 @@
 //  UnrealAgentMobile
 //
 
+import Foundation
 import Observation
 import SwiftUI
 
@@ -15,10 +16,14 @@ struct SessionListView: View {
     @State private var model: SessionListModel
     @Environment(\.scenePhase) private var scenePhase
 
-    init(client: BridgeClient, onOpenConnect: @escaping () -> Void) {
+    init(
+        client: BridgeClient,
+        tokenStore: DeviceTokenStore = KeychainDeviceToken(),
+        onOpenConnect: @escaping () -> Void
+    ) {
         self.client = client
         self.onOpenConnect = onOpenConnect
-        _model = State(initialValue: SessionListModel(client: client))
+        _model = State(initialValue: SessionListModel(client: client, tokenStore: tokenStore))
     }
 
     var body: some View {
@@ -148,9 +153,11 @@ final class SessionListModel {
     private(set) var isLoading = false
 
     private let client: BridgeClient
+    private let tokenStore: DeviceTokenStore
 
-    init(client: BridgeClient) {
+    init(client: BridgeClient, tokenStore: DeviceTokenStore = KeychainDeviceToken()) {
         self.client = client
+        self.tokenStore = tokenStore
     }
 
     /// `GET /sessions` を呼ぶ（仕様書 6章）。
@@ -170,6 +177,11 @@ final class SessionListModel {
         } catch {
             if Task.isCancelled {
                 return
+            }
+            if (error as? BridgeError)?.isUnauthorized == true {
+                // トークンが使えなくなった。消して、ペアリングの画面に戻す（仕様書 11.4）。
+                tokenStore.delete()
+                NotificationCenter.default.post(name: PairingNotice.name, object: PairingNotice.message)
             }
             phase = .failed((error as? BridgeError)?.message ?? BridgeError.decoding.message)
         }

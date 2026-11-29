@@ -48,6 +48,14 @@ nonisolated enum BridgeError: Error, Equatable, Sendable {
         return false
     }
 
+    /// 401 `unauthorized` か（仕様書 11.4）。
+    var isUnauthorized: Bool {
+        if case .bridge(401, "unauthorized", _) = self {
+            return true
+        }
+        return false
+    }
+
     /// 応答の状態コードと本文から、失敗の種類を決める（9.3）。
     ///
     /// 本文が段階1の仕様書の 4.3 のエラー形なら、その `message` を残す。

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,11 +134,16 @@ func (b *mobileTestBridge) mobileTestStop(t *testing.T) error {
 	}
 }
 
-// mobileTestGet performs GET against a running bridge.
-func mobileTestGet(t *testing.T, baseURL, path string) (*http.Response, []byte) {
+// mobileTestGet performs an authorized GET against a running bridge (14.1).
+func mobileTestGet(t *testing.T, baseURL, path, token string) (*http.Response, []byte) {
 	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	client := &http.Client{Timeout: 30 * time.Second}
-	response, err := client.Get(baseURL + path)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
@@ -187,9 +193,9 @@ func TestMobileHTTPH1ListsSessions(t *testing.T) {
 	mobileTestSession(t, state, "older", older)
 	mobileTestSession(t, state, "newer", newer)
 
+	token, _ := mobileTestDevice(t, home)
 	handler := newMobileHandler(home, io.Discard)
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	recorder := mobileTestGuardRequest(t, handler, http.MethodGet, "/sessions", token)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
 	}
@@ -219,9 +225,9 @@ func TestMobileHTTPH1ListsSessions(t *testing.T) {
 // H2: a home without a kit answers with an empty array, never null.
 func TestMobileHTTPH2ReturnsEmptyArray(t *testing.T) {
 	home := mobileTestHome(t)
+	token, _ := mobileTestDevice(t, home)
 	handler := newMobileHandler(home, io.Discard)
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	recorder := mobileTestGuardRequest(t, handler, http.MethodGet, "/sessions", token)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
 	}
@@ -239,11 +245,11 @@ func TestMobileHTTPH2ReturnsEmptyArray(t *testing.T) {
 // H3: wrong methods and unknown paths answer with the 4.3 error shape.
 func TestMobileHTTPH3RejectsWrongMethodAndPath(t *testing.T) {
 	home := mobileTestHome(t)
+	token, _ := mobileTestDevice(t, home)
 	handler := newMobileHandler(home, io.Discard)
 
 	t.Run("wrong method", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/sessions", nil))
+		recorder := mobileTestGuardRequest(t, handler, http.MethodPost, "/sessions", token)
 		if recorder.Code != http.StatusMethodNotAllowed {
 			t.Errorf("status = %d, want %d", recorder.Code, http.StatusMethodNotAllowed)
 		}
@@ -260,8 +266,7 @@ func TestMobileHTTPH3RejectsWrongMethodAndPath(t *testing.T) {
 	})
 
 	t.Run("unknown path", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/other", nil))
+		recorder := mobileTestGuardRequest(t, handler, http.MethodGet, "/other", token)
 		if recorder.Code != http.StatusNotFound {
 			t.Errorf("status = %d, want %d", recorder.Code, http.StatusNotFound)
 		}
@@ -281,14 +286,14 @@ func TestMobileHTTPH4DisablesCaching(t *testing.T) {
 	home, _, key := mobileTestBindingHome(t)
 	state := mobileTestStateDirectory(t, home, key)
 	mobileTestSession(t, state, "cached", time.Date(2026, 11, 15, 3, 0, 0, 0, time.UTC))
+	token, _ := mobileTestDevice(t, home)
 	handler := newMobileHandler(home, io.Discard)
 
 	for _, probe := range []struct{ method, path string }{
 		{http.MethodGet, "/sessions"},
 		{http.MethodGet, "/other"},
 	} {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(probe.method, probe.path, nil))
+		recorder := mobileTestGuardRequest(t, handler, probe.method, probe.path, token)
 		if cache := recorder.Header().Get("Cache-Control"); cache != "no-store" {
 			t.Errorf("%s %s Cache-Control = %q, want %q", probe.method, probe.path, cache, "no-store")
 		}
@@ -300,7 +305,8 @@ func TestMobileHTTPH5RejectsPositionalArguments(t *testing.T) {
 	home := mobileTestHome(t)
 	t.Setenv("HOME", home)
 
-	for _, args := range [][]string{{"pair"}, {"--port", "0", "pair"}} {
+	// {"pair"} は消した: 6.4 で pair がコマンドになった（コマンドの使い方の誤りは T18 が見る）。
+	for _, args := range [][]string{{"--port", "0", "pair"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			if err := runMobile(t.Context(), args, io.Discard); err == nil {
 				t.Errorf("runMobile(%q) = nil, want an error", args)
@@ -318,9 +324,10 @@ func TestMobileHTTPH6ServesOnAnnouncedAddress(t *testing.T) {
 	mobileTestSession(t, state, "live", when)
 	t.Setenv("HOME", home)
 
+	token, _ := mobileTestDevice(t, home)
 	bridge := mobileTestStartBridge(t, "--port", "0")
 
-	response, body := mobileTestGet(t, bridge.baseURL, "/sessions")
+	response, body := mobileTestGet(t, bridge.baseURL, "/sessions", token)
 	if response.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want %d", response.StatusCode, http.StatusOK)
 	}
@@ -391,4 +398,211 @@ func TestMobileHTTPH8ListensOnLoopbackOnly(t *testing.T) {
 	if err := bridge.mobileTestStop(t); err != nil {
 		t.Errorf("runMobile returned %v, want nil", err)
 	}
+}
+
+// mobileTestT13Rand hands out a fixed pattern again and again, so the code and
+// the token of a test are known before it makes them (10, 14.1).
+type mobileTestT13Rand struct {
+	pattern []byte
+	next    int
+}
+
+func (r *mobileTestT13Rand) Read(p []byte) (int, error) {
+	for index := range p {
+		p[index] = r.pattern[r.next%len(r.pattern)]
+		r.next++
+	}
+	return len(p), nil
+}
+
+// mobileTestT13Absent fails when text carries any of the values. The message
+// names the place only, so a failing log holds no code and no token (T13).
+func mobileTestT13Absent(t *testing.T, where, text string, values ...string) {
+	t.Helper()
+	for _, value := range values {
+		if strings.Contains(text, value) {
+			t.Errorf("%s carries a pairing code or a device token", where)
+		}
+	}
+}
+
+// mobileTestT13Pair sends POST /pair with body through handler.
+func mobileTestT13Pair(t *testing.T, handler http.Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/pair", strings.NewReader(body)))
+	return recorder
+}
+
+// mobileTestT13PairFailure checks the status and the error of a failed POST
+// /pair (7.2).
+func mobileTestT13PairFailure(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if recorder.Code != status {
+		t.Errorf("POST /pair status = %d, want %d", recorder.Code, status)
+	}
+	if body := mobileTestErrorBody(t, recorder.Body.Bytes()); body["error"] != code {
+		t.Errorf("POST /pair error = %q, want %q", body["error"], code)
+	}
+}
+
+// T13 (6.1, 6.3, 7.2, 10, 8.2): no reply and no output carries a pairing code
+// or a device token. The token goes to the token field of a successful POST
+// /pair only, and mobile pair prints the code for the phone only (6.1).
+func TestMobileTokenT13KeepsCodesAndTokensOut(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 40, 12, 0, time.UTC)
+	firstPattern := []byte{0x01, 0x23, 0x45, 0x67, 0x89}
+	secondPattern := []byte{0xfe, 0xdc, 0xba, 0x98, 0x76}
+	tokenPattern := []byte{
+		0x13, 0x57, 0x9b, 0xdf, 0x24, 0x68, 0xac, 0xe0,
+		0x35, 0x79, 0xbd, 0xf1, 0x46, 0x8a, 0xce, 0x02,
+		0x57, 0x9b, 0xdf, 0x13, 0x68, 0xac, 0xe0, 0x24,
+		0x79, 0xbd, 0xf1, 0x35, 0x8a, 0xce, 0x02, 0x46,
+	}
+	firstCode, err := mobileAuth{rand: &mobileTestT13Rand{pattern: firstPattern}}.mobilePairCode()
+	if err != nil {
+		t.Fatalf("building the first code: %v", err)
+	}
+	secondCode, err := mobileAuth{rand: &mobileTestT13Rand{pattern: secondPattern}}.mobilePairCode()
+	if err != nil {
+		t.Fatalf("building the second code: %v", err)
+	}
+	token, err := mobileAuth{rand: &mobileTestT13Rand{pattern: tokenPattern}}.mobileToken()
+	if err != nil {
+		t.Fatalf("building the token: %v", err)
+	}
+	codes := []string{firstCode, mobilePairDisplay(firstCode), secondCode, mobilePairDisplay(secondCode)}
+	// The values T13 looks for: the code in both forms and the token.
+	secrets := append([]string{token}, codes...)
+
+	home := mobileTestHome(t)
+	pairAuth := mobileAuthFor(home)
+	pairAuth.now = func() time.Time { return now }
+	pairAuth.rand = &mobileTestT13Rand{pattern: firstPattern}
+	var pairOutput strings.Builder
+	if err = mobileRunPair(pairAuth, &pairOutput); err != nil {
+		t.Fatalf("mobile pair: %v", err)
+	}
+	// 6.1 prints the code for the phone, and nothing else of T13 goes here.
+	if !strings.Contains(pairOutput.String(), mobilePairDisplay(firstCode)) {
+		t.Error("the output of mobile pair has no code, want the code of 6.1")
+	}
+	mobileTestT13Absent(t, "the output of mobile pair", pairOutput.String(), token)
+
+	guardNow := now
+	guardAuth := mobileAuthFor(home)
+	guardAuth.now = func() time.Time { return guardNow }
+	guardAuth.rand = &mobileTestT13Rand{pattern: tokenPattern}
+	var bridgeOutput strings.Builder
+	guard := mobileGuard{auth: guardAuth, bridge: newMobileBridge(home, &bridgeOutput), output: &bridgeOutput}
+	t.Cleanup(guard.bridge.close)
+
+	// The one place a token goes: the token field of a successful POST /pair.
+	recorder := mobileTestT13Pair(t, guard, `{"code":"`+firstCode+`"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("POST /pair status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	var paired mobilePairReply
+	if err = json.Unmarshal(recorder.Body.Bytes(), &paired); err != nil {
+		t.Fatalf("POST /pair body: %v", err)
+	}
+	if paired.Token != token {
+		t.Error("the token of POST /pair is not the token of the fixed randomness")
+	}
+	if got := strings.Count(recorder.Body.String(), token); got != 1 {
+		t.Errorf("the successful POST /pair carries the token %d times, want once", got)
+	}
+	mobileTestT13Absent(t, "the successful POST /pair", recorder.Body.String(), codes...)
+
+	// A used-up code and an expired code are both 401 (7.2).
+	recorder = mobileTestT13Pair(t, guard, `{"code":"`+firstCode+`"}`)
+	mobileTestT13PairFailure(t, recorder, http.StatusUnauthorized, "pair_failed")
+	mobileTestT13Absent(t, "the POST /pair with a used code", recorder.Body.String(), secrets...)
+
+	pairAuth.rand = &mobileTestT13Rand{pattern: secondPattern}
+	var secondPairOutput strings.Builder
+	if err = mobileRunPair(pairAuth, &secondPairOutput); err != nil {
+		t.Fatalf("the second mobile pair: %v", err)
+	}
+	if !strings.Contains(secondPairOutput.String(), mobilePairDisplay(secondCode)) {
+		t.Error("the output of the second mobile pair has no code, want the code of 6.1")
+	}
+	mobileTestT13Absent(t, "the output of the second mobile pair", secondPairOutput.String(), token)
+
+	guardNow = now.Add(11 * time.Minute)
+	recorder = mobileTestT13Pair(t, guard, `{"code":"`+secondCode+`"}`)
+	mobileTestT13PairFailure(t, recorder, http.StatusUnauthorized, "pair_failed")
+	mobileTestT13Absent(t, "the POST /pair with an expired code", recorder.Body.String(), secrets...)
+	guardNow = now
+
+	// A body without a code is 400 (7.1).
+	recorder = mobileTestT13Pair(t, guard, `{"name":"iPhone"}`)
+	mobileTestT13PairFailure(t, recorder, http.StatusBadRequest, "invalid_input")
+	mobileTestT13Absent(t, "the POST /pair without a code", recorder.Body.String(), secrets...)
+
+	// Every other reply of the bridge stays clean, as does its output (8.2).
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodGet, "/sessions"},
+		{http.MethodGet, "/commands"},
+		{http.MethodGet, "/other"},
+	} {
+		recorder = mobileTestGuardRequest(t, guard, probe.method, probe.path, token)
+		mobileTestT13Absent(t, probe.method+" "+probe.path, recorder.Body.String(), secrets...)
+	}
+	recorder = httptest.NewRecorder()
+	guard.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/sessions", nil))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("GET /sessions without a token status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+	mobileTestT13Absent(t, "the reply without a token", recorder.Body.String(), secrets...)
+
+	// mobile devices and mobile revoke print the ID and the name only (6.2, 6.3).
+	var devicesOutput strings.Builder
+	if err = mobileRunDevices(mobileAuthFor(home), &devicesOutput); err != nil {
+		t.Fatalf("mobile devices: %v", err)
+	}
+	mobileTestT13Absent(t, "the output of mobile devices", devicesOutput.String(), secrets...)
+
+	state, err := mobileAuthFor(home).mobileReadState()
+	if err != nil {
+		t.Fatalf("reading the state: %v", err)
+	}
+	if len(state.Devices) != 1 {
+		t.Fatalf("devices = %d, want the one paired device", len(state.Devices))
+	}
+	var revokeOutput strings.Builder
+	if err = mobileRunRevoke(mobileAuthFor(home), state.Devices[0].ID, &revokeOutput); err != nil {
+		t.Fatalf("mobile revoke: %v", err)
+	}
+	mobileTestT13Absent(t, "the output of mobile revoke", revokeOutput.String(), secrets...)
+	mobileTestT13Absent(t, "the output of the bridge", bridgeOutput.String(), secrets...)
+
+	// Neither a failed mobile pair nor a POST /pair on an unreadable state
+	// carries a code or a token (7.2, 8.2).
+	t.Run("unreadable state", func(t *testing.T) {
+		brokenHome := mobileTestHome(t)
+		brokenAuth := mobileAuthFor(brokenHome)
+		brokenAuth.now = func() time.Time { return now }
+		brokenAuth.rand = &mobileTestT13Rand{pattern: firstPattern}
+		var brokenOutput strings.Builder
+		if err := mobileRunPair(brokenAuth, &brokenOutput); err != nil {
+			t.Fatalf("mobile pair: %v", err)
+		}
+		mobileTestReplaceWithSymlink(t, filepath.Join(mobileStateDirectory(brokenHome), "devices.json"), `{"devices":[]}`)
+
+		brokenAuth.rand = &mobileTestT13Rand{pattern: secondPattern}
+		var failedOutput strings.Builder
+		if err := mobileRunPair(brokenAuth, &failedOutput); err == nil {
+			t.Error("mobile pair on an unreadable state = nil, want an error")
+		}
+		mobileTestT13Absent(t, "the output of the failed mobile pair", failedOutput.String(), secrets...)
+
+		var requestOutput strings.Builder
+		brokenGuard := mobileGuard{auth: mobileAuthFor(brokenHome), bridge: newMobileBridge(brokenHome, &requestOutput), output: &requestOutput}
+		t.Cleanup(brokenGuard.bridge.close)
+		recorder := mobileTestT13Pair(t, brokenGuard, `{"code":"`+firstCode+`"}`)
+		mobileTestT13PairFailure(t, recorder, http.StatusInternalServerError, "auth_failed")
+		mobileTestT13Absent(t, "the POST /pair on an unreadable state", recorder.Body.String(), secrets...)
+		mobileTestT13Absent(t, "the output of the POST /pair on an unreadable state", requestOutput.String(), secrets...)
+	})
 }

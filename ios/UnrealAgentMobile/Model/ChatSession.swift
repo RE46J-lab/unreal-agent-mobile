@@ -97,6 +97,8 @@ final class ChatSession {
     private(set) var isLoadingCommands = false
 
     private let client: BridgeClient
+    /// トークンの保存先（仕様書 11.4）。401 を受けたら消す。
+    private let tokenStore: DeviceTokenStore
     private let reconnectDelay: Duration
     /// `info` の通知を消すまでの秒数（12.1）。
     private let noticeLifetime: TimeInterval
@@ -121,13 +123,15 @@ final class ChatSession {
         id: String,
         name: String,
         reconnectDelay: Duration = .seconds(2),
-        noticeLifetime: TimeInterval = 8
+        noticeLifetime: TimeInterval = 8,
+        tokenStore: DeviceTokenStore = KeychainDeviceToken()
     ) {
         self.client = client
         self.id = id
         self.name = name
         self.reconnectDelay = reconnectDelay
         self.noticeLifetime = noticeLifetime
+        self.tokenStore = tokenStore
     }
 
     /// 開いて、つなぐ（7.1）。
@@ -147,6 +151,11 @@ final class ChatSession {
             guard generation == openGeneration else { return }
             // 失敗を1つに出す。つなぎ直しは動いていないので、帯は消す（7.1、12.3、12.4）。
             connection = .connected
+            if recoverIfUnauthorized(error) {
+                // ペアリングの画面に戻る（11.4）。
+                phase = .failed(PairingNotice.message)
+                return
+            }
             phase = .failed(message(for: error))
             return
         }
@@ -179,6 +188,9 @@ final class ChatSession {
             store.insertOlderHistory(page.parts)
         } catch {
             guard generation == lifecycleGeneration, !isClosed else { return }
+            if recoverIfUnauthorized(error) {
+                return
+            }
             olderError = message(for: error)
         }
     }
@@ -239,6 +251,9 @@ final class ChatSession {
             let reply = try await client.input(id: id, inputID: UUID().uuidString, text: line)
             handle(reply)
         } catch {
+            if recoverIfUnauthorized(error) {
+                return
+            }
             // コマンドの応答も届かないことがある。文言を通知する（9.3、12.1）。
             showNotice(level: .warning, text: message(for: error))
         }
@@ -258,6 +273,11 @@ final class ChatSession {
             sendState = .idle
             handle(reply)
         } catch {
+            if recoverIfUnauthorized(error) {
+                // 送り直せる状態にはしない。ペアリングの画面に戻る（11.4）。
+                sendState = .idle
+                return
+            }
             // 届かなかった。入力欄の文は残し、同じ ID と文で送り直せるようにする（11.4）。
             if inputText.isEmpty {
                 inputText = pending.text
@@ -277,6 +297,8 @@ final class ChatSession {
             commands = try await client.commands()
         } catch {
             // 一覧が読めなくても、入力も送信も続けられる。読めた一覧はそのまま残す（11.3）。
+            // 401 なら、ペアリングの画面に戻す（11.4）。
+            recoverIfUnauthorized(error)
         }
     }
 
@@ -390,6 +412,9 @@ final class ChatSession {
         do {
             handle(try await client.decide(id: id, operation: operation, allow: allow))
         } catch {
+            if recoverIfUnauthorized(error) {
+                return
+            }
             // 失敗したら、ボタンを押せる状態に戻し、9.3 の文言を出す（10.1）。
             showNotice(level: .warning, text: message(for: error))
         }
@@ -458,6 +483,9 @@ final class ChatSession {
 
     /// `pick` の失敗を扱う（12.3）。409 `picker_changed` なら画面を閉じて通知する。
     private func handlePickFailure(_ error: Error) {
+        if recoverIfUnauthorized(error) {
+            return
+        }
         if isPickerChanged(error) {
             picker = nil
         }
@@ -466,7 +494,29 @@ final class ChatSession {
 
     /// 長押しの読み込みの失敗を扱う（12.6）。409 `not_exportable` はその `message` を出す。
     private func showExportFailure(_ error: Error) {
+        if recoverIfUnauthorized(error) {
+            return
+        }
         showNotice(level: .warning, text: message(for: error))
+    }
+
+    // MARK: - トークンが使えなくなったとき（仕様書 11.4）
+
+    /// 401 `unauthorized` なら、11.4 の戻り方をして真を返す。
+    ///
+    /// キーチェーンのトークンを消し、ストリームのつなぎ直しをやめ、ペアリングの画面に戻す合図を出す。
+    /// URL と端末の ID は残す。呼び出し側は、真なら 9.3 の文言を出さない。
+    @discardableResult
+    private func recoverIfUnauthorized(_ error: Error) -> Bool {
+        guard (error as? BridgeError)?.isUnauthorized == true else {
+            return false
+        }
+        tokenStore.delete()
+        // つなぎ直さない（11.4）。画面は、ペアリングの画面に戻る。
+        isClosed = true
+        stopStream()
+        NotificationCenter.default.post(name: PairingNotice.name, object: PairingNotice.message)
+        return true
     }
 
     // MARK: - ストリーム（10章、12章）
@@ -519,6 +569,12 @@ final class ChatSession {
             // 分類できない失敗は、通信できないものとして扱う（12.3）。
             connection = .reconnecting
             return true
+        }
+        if bridgeError.isUnauthorized {
+            // トークンが使えなくなった。ほかの 4xx より先に扱い、つなぎ直さない（11.4）。
+            recoverIfUnauthorized(error)
+            connection = .stopped(PairingNotice.message)
+            return false
         }
         if bridgeError.isNotOpen {
             // 開いた記録が消えている。`open` をやり直す（12.3）。

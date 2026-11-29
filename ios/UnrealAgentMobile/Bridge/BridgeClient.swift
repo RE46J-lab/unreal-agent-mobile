@@ -16,14 +16,29 @@ nonisolated struct HistoryPage: Equatable, Sendable {
     }
 }
 
+/// `POST /pair` の応答（仕様書 7.2）。トークンは画面にもログにも出さない。
+nonisolated struct PairReply: Decodable, Equatable, Sendable {
+    var token: String
+    var device: PairDevice
+}
+
+/// ペアリングした端末（仕様書 7.2）。
+nonisolated struct PairDevice: Decodable, Equatable, Sendable {
+    var id: String
+    var name: String
+}
+
 /// ブリッジの 4つの呼び出し（仕様書 9.1）。`URLSession` は外から渡せる。
 nonisolated struct BridgeClient: Sendable {
     var baseURL: URL
     var session: URLSession
+    /// ペアリングで受け取ったトークン（仕様書 11.3）。要求を組み立てるときに付ける。
+    var token: String?
 
-    init(baseURL: URL, session: URLSession = .shared) {
+    init(baseURL: URL, session: URLSession = .shared, token: String? = nil) {
         self.baseURL = baseURL
         self.session = session
+        self.token = token
     }
 
     /// `GET /sessions`（段階1の仕様書の 6章）。
@@ -42,6 +57,26 @@ nonisolated struct BridgeClient: Sendable {
         request.httpMethod = "POST"
         // 応答の本文は読まない。状態コードだけを見る。
         _ = try await fetch(request)
+    }
+
+    /// `POST /pair`（仕様書 7.1、7.2）。トークンを持つ前の呼び出しなので、付けない（11.3）。
+    ///
+    /// 本文は `{"code": "<コード>", "name": "<端末の名前>"}`。応答は `token` と `device`。
+    func pair(code: String, name: String) async throws -> PairReply {
+        var request = URLRequest(url: url(path: ["pair"]))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            request.httpBody = try JSONEncoder().encode(PairBody(code: code, name: name))
+        } catch {
+            throw BridgeError.decoding
+        }
+        let data = try await fetch(request, authorized: false)
+        do {
+            return try JSONDecoder().decode(PairReply.self, from: data)
+        } catch {
+            throw BridgeError.decoding
+        }
     }
 
     /// `GET /sessions/{id}/history?before=<id>`（段階2の仕様書の 10章）。
@@ -142,7 +177,7 @@ nonisolated struct BridgeClient: Sendable {
         if let lastEventID, !lastEventID.isEmpty {
             request.setValue(lastEventID, forHTTPHeaderField: "Last-Event-ID")
         }
-        return EventStream(request: request, session: session)
+        return EventStream(request: withAuthorization(request), session: session)
     }
 
     /// 本文を読む。状態コードが 2xx でなければ `BridgeError` にする（9.3）。
@@ -150,11 +185,13 @@ nonisolated struct BridgeClient: Sendable {
         try await fetch(URLRequest(url: url(path: path, query: query)))
     }
 
-    private func fetch(_ request: URLRequest) async throws -> Data {
+    private func fetch(_ request: URLRequest, authorized: Bool = true) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(
+                for: authorized ? withAuthorization(request) : request
+            )
         } catch {
             throw BridgeError.transport
         }
@@ -165,6 +202,16 @@ nonisolated struct BridgeClient: Sendable {
             throw BridgeError.from(status: http.statusCode, body: data)
         }
         return data
+    }
+
+    /// トークンがあれば、要求に `Authorization` を付ける（仕様書 11.3）。
+    private func withAuthorization(_ request: URLRequest) -> URLRequest {
+        guard let token else {
+            return request
+        }
+        var request = request
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
     }
 
     /// 本文を JSON で送り、応答の部品1つを読む（11.1）。
@@ -231,6 +278,12 @@ nonisolated struct BridgeClient: Sendable {
     /// `POST /sessions/{id}/approvals/{operation}` の本文（段階5の仕様書の 5.1）。
     private nonisolated struct ApprovalBody: Encodable {
         var allow: Bool
+    }
+
+    /// `POST /pair` の本文（仕様書 7.1）。
+    private nonisolated struct PairBody: Encodable {
+        var code: String
+        var name: String
     }
 
     /// `GET /sessions/{id}/export` の応答（8.1）。

@@ -212,9 +212,37 @@ func (b *mobileBridge) close() {
 	}
 }
 
+// mobileUsage is the one usage line of the command (6.4).
+const mobileUsage = "usage: unreal-agent mobile [--port <n>] | unreal-agent mobile pair | unreal-agent mobile devices | unreal-agent mobile revoke <id>"
+
 // runMobile serves the mobile bridge on the loopback interface until ctx is
-// canceled. It never reads standard input.
+// canceled. The first argument selects a state command when it names one (6.4),
+// and the command never reads standard input.
 func runMobile(ctx context.Context, args []string, output io.Writer) error {
+	// 6.4: pair and devices take no argument, revoke takes one ID, and none of
+	// them takes a flag.
+	if len(args) > 0 && (args[0] == "pair" || args[0] == "devices" || args[0] == "revoke") {
+		command := args[0]
+		arguments := 1
+		if command == "revoke" {
+			arguments = 2
+		}
+		if len(args) != arguments {
+			return errors.New(mobileUsage)
+		}
+		home, err := mobileHome(os.Getenv)
+		if err != nil {
+			return err
+		}
+		auth := mobileAuthFor(home)
+		switch command {
+		case "pair":
+			return mobileRunPair(auth, output)
+		case "devices":
+			return mobileRunDevices(auth, output)
+		}
+		return mobileRunRevoke(auth, args[1], output)
+	}
 	flags := flag.NewFlagSet("unreal-agent mobile", flag.ContinueOnError)
 	flags.SetOutput(output)
 	port := flags.Int("port", 8787, "loopback port; 0 lets the OS choose")
@@ -222,7 +250,7 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: unreal-agent mobile [--port <n>]")
+		return errors.New(mobileUsage)
 	}
 	home, err := mobileHome(os.Getenv)
 	if err != nil {
@@ -237,9 +265,11 @@ func runMobile(ctx context.Context, args []string, output io.Writer) error {
 	if _, err = fmt.Fprintln(output, "listening on http://"+listener.Addr().String()); err != nil {
 		return err
 	}
-	bridge := newMobileHandler(home, output).(*mobileBridge)
+	// The server gets the guard, and the bridge stays here so that the cleanup
+	// is the same as before (8.1).
+	bridge := newMobileBridge(home, output)
 	defer bridge.close()
-	server := &http.Server{Handler: bridge}
+	server := &http.Server{Handler: mobileGuard{auth: mobileAuthFor(home), bridge: bridge, output: output}}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	select {
@@ -284,9 +314,10 @@ func mobileHome(getenv func(string) string) (string, error) {
 	return resolved, nil
 }
 
-// newMobileHandler builds the HTTP routes for the bridge (4).
+// newMobileHandler builds the HTTP routes for the bridge (4), behind the guard
+// that checks the device token of every request (8.1).
 func newMobileHandler(home string, output io.Writer) http.Handler {
-	return newMobileBridge(home, output)
+	return mobileGuard{auth: mobileAuthFor(home), bridge: newMobileBridge(home, output), output: output}
 }
 
 // ServeHTTP routes the four paths of 3章.
@@ -436,6 +467,10 @@ var mobileErrorTable = map[string]struct {
 	"invalid_part":      {http.StatusBadRequest, "部品の指定が正しくありません"},
 	"picker_changed":    {http.StatusConflict, "選択肢が変わりました。コマンドを開き直してください"},
 	"not_exportable":    {http.StatusConflict, "この発言は共有もコピーもできません"},
+	"unauthorized":      {http.StatusUnauthorized, "この端末はペアリングされていないか、PC で無効にされています。PC で unreal-agent mobile pair を実行して、ペアリングし直してください"},
+	"pair_failed":       {http.StatusUnauthorized, "ペアリングコードが違うか、期限が切れています。PC で unreal-agent mobile pair を実行し直してください"},
+	"pair_store_failed": {http.StatusInternalServerError, "端末を登録できませんでした。PC で確かめてから、unreal-agent mobile pair を実行し直してください"},
+	"auth_failed":       {http.StatusInternalServerError, "端末の一覧を読めませんでした。PC で確かめてください"},
 }
 
 // mobileErrorReplyFor maps a failure to the wire error of 3章.

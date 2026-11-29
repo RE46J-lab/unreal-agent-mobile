@@ -334,14 +334,13 @@ func TestMobileStreamLiveIDs(t *testing.T) {
 // so an unchanged home is all the test needs.
 func TestMobileStreamRoutes(t *testing.T) {
 	home := mobileTestHome(t)
+	token, _ := mobileTestDevice(t, home)
 	handler := newMobileHandler(home, io.Discard)
 	const id = "r-0123456789abcdef.default"
 
 	get := func(t *testing.T, path string) *httptest.ResponseRecorder {
 		t.Helper()
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
-		return recorder
+		return mobileTestGuardRequest(t, handler, http.MethodGet, path, token)
 	}
 
 	t.Run("other paths", func(t *testing.T) {
@@ -367,8 +366,7 @@ func TestMobileStreamRoutes(t *testing.T) {
 			{http.MethodPost, "/sessions/" + id + "/history", "この経路では GET だけを使えます"},
 		}
 		for _, probe := range probes {
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(probe.method, probe.path, nil))
+			recorder := mobileTestGuardRequest(t, handler, probe.method, probe.path, token)
 			if recorder.Code != http.StatusMethodNotAllowed {
 				t.Errorf("%s %s status = %d, want %d", probe.method, probe.path, recorder.Code, http.StatusMethodNotAllowed)
 			}
@@ -2004,4 +2002,101 @@ func TestMobileStreamS13OtherClientApproval(t *testing.T) {
 
 	mobileTestStopHosts(t, target)
 	mobileTestNoHosts(t, target)
+}
+
+// mobileTestRevokeStreamConnect opens GET /sessions/{id}/stream with a device
+// token, and returns the reader of its events and the function that closes it
+// (9.1, 9.4).
+func mobileTestRevokeStreamConnect(t *testing.T, server *httptest.Server, id, token string) (*bufio.Reader, func()) {
+	t.Helper()
+	// The handler ends when the request context ends, so the close function
+	// cancels before the server waits for it.
+	ctx, cancel := context.WithCancel(t.Context())
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/sessions/"+id+"/stream", nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("request: %v", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET the stream: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		cancel()
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
+	}
+	return bufio.NewReader(response.Body), func() {
+		response.Body.Close()
+		cancel()
+	}
+}
+
+// T9 (6.3, 8.3, 16章の4): after mobile revoke the token of the device is 401 on
+// the next request without restarting the bridge, the stream it already opened
+// keeps delivering parts, the other device's token still passes, and the
+// output is the two lines of 6.3.
+func TestMobileRevokeT9KeepsOpenStream(t *testing.T) {
+	home := mobileTestHome(t)
+	token, id := mobileTestDevice(t, home)
+	otherToken, _ := mobileTestDevice(t, home, "iPad mini")
+	const streamID = "r-0123456789abcdef.default"
+	const epoch = "5f2c9a1e0b7d4c33"
+	first := tui.Entry{Sequence: 1, Role: "user", Text: "hello"}
+	view, snapshots := mobileTestStreamView(t, streamID, epoch, mobileTestSnapshot(first))
+	bridge := newMobileBridge(home, io.Discard)
+	// The comment line of 9.6 must not mix into the events here.
+	bridge.keepalive = time.Hour
+	bridge.mu.Lock()
+	bridge.views[streamID] = view
+	bridge.mu.Unlock()
+	guard := mobileGuard{auth: mobileAuthFor(home), bridge: bridge, output: io.Discard}
+	server := httptest.NewServer(guard)
+	t.Cleanup(server.Close)
+	t.Cleanup(bridge.close)
+
+	reader, closeStream := mobileTestRevokeStreamConnect(t, server, streamID, token)
+	defer closeStream()
+	mobileTestStreamBatch(t, reader)
+
+	// 6.3: the two lines, and nothing else.
+	var revoked strings.Builder
+	if err := mobileRunRevoke(mobileAuthFor(home), id, &revoked); err != nil {
+		t.Fatalf("mobile revoke: %v", err)
+	}
+	want := id + "（iPhone）を無効にしました。\n" +
+		"開いているストリームは切れません。すぐに切るには、ブリッジを起動し直してください。\n"
+	if got := revoked.String(); got != want {
+		t.Errorf("output of mobile revoke = %q, want %q", got, want)
+	}
+
+	// 5.2: the next request is refused without restarting the bridge.
+	recorder := mobileTestGuardRequest(t, guard, http.MethodGet, "/sessions", token)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+	if body := mobileTestErrorBody(t, recorder.Body.Bytes()); body["error"] != "unauthorized" {
+		t.Errorf("error = %q, want %q", body["error"], "unauthorized")
+	}
+
+	// The other device is still paired.
+	recorder = mobileTestGuardRequest(t, guard, http.MethodGet, "/sessions", otherToken)
+	if recorder.Code != http.StatusOK {
+		t.Errorf("the other device status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+
+	// 8.3 and 16章の4: the open stream keeps sending parts.
+	second := tui.Entry{Sequence: 2, Role: "assistant", Text: "again"}
+	after := mobileTestSnapshot(first, second)
+	snapshots.set(after)
+	view.refresh()
+	events := mobileTestStreamBatch(t, reader)
+	mobileTestStreamCheckShown(t, events, []mobileTestShown{
+		{Event: "add", ID: "m2.0", Kind: mobileKindMessage},
+	})
+	if got, want := string(events[0].Data), string(mobileTestPartData(t, after, "m2.0")); got != want {
+		t.Errorf("add data = %s, want %s", got, want)
+	}
 }
