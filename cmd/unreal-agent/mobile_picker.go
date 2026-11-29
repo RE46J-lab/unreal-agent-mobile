@@ -13,6 +13,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/cmd/internal/tui"
 	"github.com/unreallabsai/unreal-agent/harness/llm"
 	"github.com/unreallabsai/unreal-agent/harness/modelcatalog"
+	"github.com/unreallabsai/unreal-agent/harness/permission"
 	"github.com/unreallabsai/unreal-agent/harness/sessionstore"
 )
 
@@ -201,6 +202,26 @@ func mobilePick(ctx context.Context, view *mobileView, state *mobilePickerState,
 		return mobilePickEffort(ctx, view, state, choice)
 	case mobilePickerExport:
 		return mobilePickExport(ctx, view, state, choice)
+	case mobilePickerPermission:
+		// 6.2: いまのモードなら、何も変えずにピッカーを閉じるだけにする。
+		if choice == state.selection {
+			return mobileDone()
+		}
+		switch choice {
+		case 0:
+			return mobileSetMode(ctx, view, permission.ReadOnly)
+		case 1:
+			return mobileSetMode(ctx, view, permission.Ask)
+		case 2:
+			return mobileFullAccessPicker(view)
+		}
+		return nil
+	case mobilePickerFullAccess:
+		// 6.3: 0 は Full Access、1 はやめる。
+		if choice == 0 {
+			return mobileSetMode(ctx, view, permission.FullAccess)
+		}
+		return mobileDone()
 	}
 	return nil
 }
@@ -213,6 +234,9 @@ func mobilePickBack(view *mobileView, state *mobilePickerState) any {
 		// 7.1: 接続先のピッカーに戻る（run.go:597-599）。
 		stage := state.data.(mobileModelStage)
 		return mobileStartPicker(view, mobileProviderPicker(stage.providers, snapshot.Selection, stage.revision))
+	case mobilePickerFullAccess:
+		// 6.3: 戻ると、6.1 のピッカー。
+		return mobilePermissionPicker(view)
 	case mobilePickerEffort:
 		// 7.1: モデルのピッカーに戻る（run.go:587-596）。
 		data := state.data.(mobileEffortStage)

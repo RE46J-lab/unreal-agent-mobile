@@ -86,6 +86,8 @@ nonisolated struct ApprovalPart: Equatable, Sendable {
     var tool: String
     var scope: String
     var deadline: String?
+    /// 警告の文（段階5の仕様書の 8.1）。省かれたら nil。表示は 10.1。
+    var caution: String?
 }
 
 /// `draft` の中身（段階2の仕様書の 8.7）。
@@ -258,7 +260,8 @@ private nonisolated enum PartFields {
             operation: string(fields["operation"]) ?? "",
             tool: string(fields["tool"]) ?? "",
             scope: string(fields["scope"]) ?? "",
-            deadline: string(fields["deadline"])
+            deadline: string(fields["deadline"]),
+            caution: string(fields["caution"])
         )
     }
 

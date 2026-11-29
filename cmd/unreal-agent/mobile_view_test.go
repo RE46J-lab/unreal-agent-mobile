@@ -380,6 +380,24 @@ func TestMobileViewV4Approvals(t *testing.T) {
 	mobileTestViewCheckIDs(t, mobileParts(tui.Snapshot{}, permission.ModeSnapshot{Enabled: true, Mode: permission.Ask}), []string{"status"})
 }
 
+// K15: only a Bash approval card carries the caution that the tool runs with
+// the user's own permissions and no OS isolation (8.1).
+func TestMobileViewK15Caution(t *testing.T) {
+	permissions := permission.ModeSnapshot{Enabled: true, Mode: permission.Ask, Revision: 1, Pending: []permission.Pending{
+		{ID: "op-bash", Tool: "Bash", Scope: "workspace"},
+		{ID: "op-read", Tool: "read", Scope: "harness/stream.go"},
+	}}
+	parts := mobileParts(tui.Snapshot{Connected: true, Running: true}, permissions)
+
+	bash := mobileTestViewPart(t, parts, "a.op-bash")
+	if got, want := mobileTestViewString(t, bash, "caution"), "あなたの権限で、ファイル、ネットワーク、ログイン情報を使って動きます。OS の隔離はありません"; got != want {
+		t.Errorf("a.op-bash: caution = %q, want %q", got, want)
+	}
+
+	read := mobileTestViewPart(t, parts, "a.op-read")
+	mobileTestViewAbsent(t, read, "caution")
+}
+
 // V5: the draft part appears only when every condition of 8.7 holds (8.7).
 func TestMobileViewV5Draft(t *testing.T) {
 	base := tui.Snapshot{Connected: true, Running: true, Progress: &host.Progress{Mode: "streaming", Text: "writing the answer"}}

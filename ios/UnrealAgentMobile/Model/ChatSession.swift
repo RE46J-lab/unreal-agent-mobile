@@ -89,6 +89,8 @@ final class ChatSession {
     private(set) var picker: PickerReply?
     /// `pick` の応答を待っている（12.3）。
     private(set) var isPicking = false
+    /// 承認を送っている操作の ID（段階5の仕様書の 10.1）。送っている間は、そのカードのボタンを押せない。
+    private(set) var decidingOperations: Set<String> = []
     /// `GET /commands` の一覧（11.3）。
     private(set) var commands: [CommandEntry] = []
     /// 一覧を読んでいる（11.3）。
@@ -372,6 +374,27 @@ final class ChatSession {
         handle(pickReply)
     }
 
+    // MARK: - 承認（段階5の仕様書の 10.1）
+
+    /// 承認カードの「許可」「拒否」を送る（段階5の仕様書の 5.1、10.1）。
+    ///
+    /// `allow` が真なら許可、偽なら拒否。送っている間は、その操作を `decidingOperations` に入れ、
+    /// 同じ操作を二重に送らない（10.1）。カードは、ストリームの `remove` が消すまで出し続ける（10.1）。
+    func decide(operation: String, allow: Bool) async {
+        // 送っている間は、そのカードのボタンを押せない（10.1）。
+        guard !decidingOperations.contains(operation) else { return }
+        decidingOperations.insert(operation)
+        defer { decidingOperations.remove(operation) }
+        // 次の操作で、前の通知は消える（12.1）。
+        dismissNotice()
+        do {
+            handle(try await client.decide(id: id, operation: operation, allow: allow))
+        } catch {
+            // 失敗したら、ボタンを押せる状態に戻し、9.3 の文言を出す（10.1）。
+            showNotice(level: .warning, text: message(for: error))
+        }
+    }
+
     // MARK: - 応答の部品を扱う（4.5）
 
     /// 応答の部品1つを扱う（4.5）。
@@ -390,6 +413,10 @@ final class ChatSession {
             self.share = share
         case .clipboard(let clipboard):
             copyToClipboard(clipboard.text)
+        case .done:
+            // ピッカーを閉じる合図。中身はない（段階5の仕様書の 10.3）。
+            // ピッカーの応答なら、上の `handle(pickReply:)` が先に閉じている（12.3）。通知は出さない。
+            break
         case .unknown(let fallback):
             // 知らない種類は、代わりに出す文があれば出す（段階2の仕様書の 9.5）。
             guard let fallback, !fallback.isEmpty else { return }

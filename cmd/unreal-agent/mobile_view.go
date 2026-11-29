@@ -74,6 +74,13 @@ type mobileView struct {
 	// host carries the exchange with the Host the commands use (10章).
 	host mobileHost
 
+	// permissions carries the exchange with the Host the approvals and the
+	// mode changes use (4章). Tests replace it to drive 5.2 in order.
+	permissions mobilePermissionHost
+
+	// watch is the one permission watch this view holds (4.1).
+	watch *mobilePermissionWatch
+
 	ctx      context.Context
 	stopFunc context.CancelFunc
 
@@ -123,6 +130,7 @@ type mobilePickerState struct {
 	kind       string
 	title      string
 	hint       string
+	detail     string
 	options    []string
 	selection  int
 	back       bool
@@ -193,6 +201,7 @@ type mobileApprovalData struct {
 	Tool      string `json:"tool,omitzero"`
 	Scope     string `json:"scope,omitzero"`
 	Deadline  string `json:"deadline,omitzero"`
+	Caution   string `json:"caution,omitzero"`
 }
 
 // mobileDraftData is the answer in progress (8.7).
@@ -317,6 +326,9 @@ func mobileParts(snapshot tui.Snapshot, permissions permission.ModeSnapshot) []m
 		}
 		if !pending.Deadline.IsZero() {
 			value.Deadline = mobilePartTime(pending.Deadline)
+		}
+		if pending.Tool == "Bash" {
+			value.Caution = "あなたの権限で、ファイル、ネットワーク、ログイン情報を使って動きます。OS の隔離はありません"
 		}
 		parts = append(parts, mobilePart{ID: id, Kind: mobileKindApproval, Data: mobilePartData(value, id, mobileKindApproval)})
 	}
@@ -453,21 +465,26 @@ func mobileNewView(ctx context.Context, id string, name session.ID, reader mobil
 	view.take = view.model.Snapshot
 	if reader != nil {
 		go view.rebuild()
-		go view.watch()
+		go view.follow()
 		go view.pollApprovals()
 	}
 	return view
 }
 
-// stop ends the view's goroutines; the Host and the session are left alone
-// (7.2).
+// stop ends the view's goroutines and closes its permission watch; the Host and
+// the session are left alone (7.2, 4.3).
 func (v *mobileView) stop() {
 	v.stopFunc()
+	v.mu.Lock()
+	watch := v.watch
+	v.watch = nil
+	v.mu.Unlock()
+	mobileCloseWatch(watch)
 }
 
-// watch runs tui.Watch, which reconnects and follows generations by itself
+// follow runs tui.Watch, which reconnects and follows generations by itself
 // (7.1). Every update is only a mark (7.1.5).
-func (v *mobileView) watch() {
+func (v *mobileView) follow() {
 	_ = tui.Watch(v.ctx, v.reader, v.model, v.markChanged)
 }
 
@@ -509,6 +526,9 @@ func (v *mobileView) pollApprovals() {
 			continue
 		}
 		snapshot := v.take()
+		// A watch is for one generation: once the display follows another one,
+		// it is given up (4.3).
+		v.dropStaleWatch(snapshot.Generation)
 		if !snapshot.Connected || !snapshot.Running {
 			continue
 		}
@@ -533,6 +553,20 @@ func (v *mobileView) refresh() {
 	v.rebuildParts(false)
 }
 
+// permissionState is the permission state the display shows: the snapshot's
+// own, or the newer state the poll of 7.4 took for the same generation (7.4,
+// 4.4). Snapshot takes the model's lock, so it is read outside v.mu.
+func (v *mobileView) permissionState(snapshot tui.Snapshot) permission.ModeSnapshot {
+	v.mu.Lock()
+	adopted := v.adopted
+	v.mu.Unlock()
+	permissions := snapshot.Permissions
+	if adopted.generation == snapshot.Generation && adopted.state.Revision > permissions.Revision {
+		permissions = adopted.state
+	}
+	return permissions
+}
+
 // rebuildParts rebuilds the parts from one snapshot and stamps the change
 // numbers of 9.3: a kept part keeps its numbers, a changed part takes the next
 // one, a new live part is created at it, and a history part that older made
@@ -544,17 +578,8 @@ func (v *mobileView) rebuildParts(older bool) {
 	v.rebuildMu.Lock()
 	defer v.rebuildMu.Unlock()
 
-	// Snapshot takes the model's lock, so it is read outside v.mu.
-	v.mu.Lock()
-	adopted := v.adopted
-	v.mu.Unlock()
-
 	snapshot := v.take()
-	permissions := snapshot.Permissions
-	if adopted.generation == snapshot.Generation && adopted.state.Revision > permissions.Revision {
-		permissions = adopted.state
-	}
-	next := mobileParts(snapshot, permissions)
+	next := mobileParts(snapshot, v.permissionState(snapshot))
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -684,6 +709,7 @@ func (v *mobileView) startPicker(state *mobilePickerState) mobilePickerReply {
 		Picker:    state.id,
 		Title:     state.title,
 		Hint:      state.hint,
+		Detail:    state.detail,
 		Options:   options,
 		Selection: state.selection,
 		Back:      state.back,

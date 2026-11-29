@@ -169,8 +169,16 @@ struct ChatView: View {
                             .id(Self.draftID)
                     }
                     ForEach(session.store.approvals, id: \.operation) { approval in
-                        ApprovalPartRow(approval: approval)
-                            .id("approval.\(approval.operation)")
+                        ApprovalPartRow(
+                            approval: approval,
+                            isDeciding: session.decidingOperations.contains(approval.operation),
+                            onDecide: { allow in
+                                Task {
+                                    await session.decide(operation: approval.operation, allow: allow)
+                                }
+                            }
+                        )
+                        .id("approval.\(approval.operation)")
                     }
                     bottomMarker
                 }

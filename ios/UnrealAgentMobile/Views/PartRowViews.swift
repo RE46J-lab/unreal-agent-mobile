@@ -269,9 +269,16 @@ enum ToolCallStyle {
     }
 }
 
-/// `approval`。カードで出す。ボタンは置かない（7.3）。
+/// `approval`。カードで出す（仕様書 10.1）。
+///
+/// 「許可」と「拒否」を、許可を先に並べる。`caution` があれば、ボタンの上に警告の色で出す。
+/// 決定を送っている間は、2つのボタンを押せない。カードは、ストリームで消えるまで出し続ける。
 struct ApprovalPartRow: View {
     let approval: ApprovalPart
+    /// この操作の決定を送っている（10.1）。
+    var isDeciding = false
+    /// 「許可」なら真、「拒否」なら偽（10.1）。
+    var onDecide: (Bool) -> Void = { _ in }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -291,9 +298,24 @@ struct ApprovalPartRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text("承認は PC で行ってください")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let caution = stage5ApprovalCaution(approval.caution) {
+                Text(caution)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.leading)
+            }
+            HStack(spacing: 8) {
+                Button("許可") {
+                    onDecide(true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isDeciding)
+                Button("拒否") {
+                    onDecide(false)
+                }
+                .buttonStyle(.bordered)
+                .disabled(isDeciding)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,6 +325,16 @@ struct ApprovalPartRow: View {
                 .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
         )
     }
+}
+
+/// 承認カードに出す警告の文（仕様書 10.1）。
+///
+/// `caution` があればそのまま返し、なければ nil。ツールの名前では出し分けない（8.1）。
+nonisolated func stage5ApprovalCaution(_ caution: String?) -> String? {
+    guard let caution, !caution.isEmpty else {
+        return nil
+    }
+    return caution
 }
 
 /// `draft`。`agent` と同じ形で薄い色。末尾に「作成中」の印（7.3）。

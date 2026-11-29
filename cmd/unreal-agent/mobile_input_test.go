@@ -387,13 +387,12 @@ func TestMobileInputI4RetryEmpty(t *testing.T) {
 // I7（14.2）: 案内だけのコマンドは Host の履歴を変えずに通知を返す。
 func TestMobileInputI7Guidance(t *testing.T) {
 	fake := mobileTestInputFakeSetup(t)
-	chars := []string{"/view", "/detach", "/permissions", "/child foo", "/help"}
+	chars := []string{"/view", "/detach", "/child foo", "/help"}
 	wants := map[string]string{
-		"/view":        "スマホでは使いません",
-		"/detach":      "スマホでは使いません",
-		"/permissions": "スマホではまだ使えません。PC の TUI で使ってください",
-		"/child foo":   "スマホではまだ使えません。PC の TUI で使ってください",
-		"/help":        "コマンドの一覧は、入力欄の左のボタンから開けます",
+		"/view":      "スマホでは使いません",
+		"/detach":    "スマホでは使いません",
+		"/child foo": "スマホではまだ使えません。PC の TUI で使ってください",
+		"/help":      "コマンドの一覧は、入力欄の左のボタンから開けます",
 	}
 	for _, line := range chars {
 		status, body := mobileTestInputSend(t, fake.server, fake.id, mobileTestInputBody(t, "char-i7", line))

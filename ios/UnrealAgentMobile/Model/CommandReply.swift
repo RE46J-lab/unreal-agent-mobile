@@ -33,6 +33,8 @@ nonisolated struct PickerReply: Equatable, Sendable {
     var title: String
     /// ないときは省かれる（4.5）。
     var hint: String?
+    /// 題と補足の下、選択肢の上に出す文（段階5の仕様書の 6.3、10.2）。ないときは省かれる。
+    var detail: String?
     /// 表示文。ブリッジが作る。空のこともある（4.5、6.2）。
     var options: [String]
     /// 選ばれている選択肢（0から。4.5、6.2）。
@@ -44,6 +46,7 @@ nonisolated struct PickerReply: Equatable, Sendable {
         picker: String,
         title: String,
         hint: String? = nil,
+        detail: String? = nil,
         options: [String] = [],
         selection: Int = 0,
         back: Bool = false
@@ -51,6 +54,7 @@ nonisolated struct PickerReply: Equatable, Sendable {
         self.picker = picker
         self.title = title
         self.hint = hint
+        self.detail = detail
         self.options = options
         self.selection = selection
         self.back = back
@@ -97,6 +101,8 @@ nonisolated enum CommandReply: Equatable, Sendable {
     case sheet(SheetReply)
     case share(ShareReply)
     case clipboard(ClipboardReply)
+    /// ピッカーを閉じる合図。中身はない（段階5の仕様書の 10.3）。
+    case done
     /// 知らない `kind`。`fallback` があれば表示する（段階2の仕様書の 9.5）。
     case unknown(fallback: String?)
 }
@@ -137,6 +143,8 @@ extension CommandReply {
             return .share(CommandReplyFields.share(fields))
         case "clipboard":
             return .clipboard(CommandReplyFields.clipboard(fields))
+        case "done":
+            return .done
         default:
             return .unknown(fallback: CommandReplyFields.string(fields["fallback"]))
         }
@@ -182,6 +190,7 @@ private nonisolated enum CommandReplyFields {
             picker: string(fields["picker"]) ?? "",
             title: string(fields["title"]) ?? "",
             hint: string(fields["hint"]),
+            detail: string(fields["detail"]),
             options: strings(fields["options"]),
             selection: int(fields["selection"]) ?? 0,
             back: bool(fields["back"]) ?? false

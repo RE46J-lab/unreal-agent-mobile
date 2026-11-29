@@ -48,6 +48,7 @@ const (
 	mobilePartPicker    = "picker"
 	mobilePartShare     = "share"
 	mobilePartClipboard = "clipboard"
+	mobilePartDone      = "done"
 )
 
 // The levels of a notice (4.5).
@@ -83,6 +84,7 @@ type mobilePickerReply struct {
 	Picker    string   `json:"picker"`
 	Title     string   `json:"title"`
 	Hint      string   `json:"hint,omitzero"`
+	Detail    string   `json:"detail,omitzero"`
 	Options   []string `json:"options"`
 	Selection int      `json:"selection"`
 	Back      bool     `json:"back"`
@@ -101,8 +103,16 @@ type mobileClipboardReply struct {
 	Text string `json:"text"`
 }
 
+// mobileDoneReply is the done part of 4.5 (10.3). It has nothing but its kind.
+type mobileDoneReply struct {
+	Kind string `json:"kind"`
+}
+
 // mobileSent is the part of a chat that reached the Host (4.5).
 func mobileSent() mobileSentReply { return mobileSentReply{Kind: mobilePartSent} }
+
+// mobileDone is the part that closes the open picker and shows nothing (10.3).
+func mobileDone() mobileDoneReply { return mobileDoneReply{Kind: mobilePartDone} }
 
 // mobileNotice builds the notice part of 4.5.
 func mobileNotice(level, text string, retry bool) mobileNoticeReply {
@@ -182,6 +192,7 @@ func (b *mobileBridge) keepView(target mobileTarget, client *gateway.Client) *mo
 	}
 	view := mobileNewView(b.ctx, id, session.ID(target.name), client, b.approval)
 	view.host = client
+	view.permissions = client
 	b.views[id] = view
 	return view
 }
@@ -298,6 +309,12 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/sessions/"); ok {
 		if id, action, found := strings.Cut(rest, "/"); found && id != "" {
+			// The operation is the rest of the route (7章). net/http has
+			// decoded the path already, so it is passed on as it is.
+			if operation, ok := strings.CutPrefix(action, "approvals/"); ok {
+				b.serveApproval(w, r, id, operation)
+				return
+			}
 			switch action {
 			case "open":
 				b.serveOpen(w, r, id)

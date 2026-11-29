@@ -67,7 +67,7 @@ func TestMobileCommandsI27List(t *testing.T) {
 	if err := json.UnmarshalDecode(jsontext.NewDecoder(response.Body), &reply); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/stop", "/resume", "/retry", "/model", "/model refresh", "/export", "/copy"}
+	want := []string{"/stop", "/resume", "/retry", "/model", "/model refresh", "/export", "/copy", "/permissions"}
 	if len(reply.Commands) != len(want) {
 		t.Fatalf("GET /commands = %d commands, want %d", len(reply.Commands), len(want))
 	}

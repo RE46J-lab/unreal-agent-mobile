@@ -56,6 +56,7 @@ func mobileCommandList() []mobileCommandEntry {
 		{Name: "/model refresh", Description: "ログインし直した接続先を探し直し、モデルの一覧を読み直す"},
 		{Name: "/export", Description: "会話や応答を Markdown で共有する"},
 		{Name: "/copy", Description: "会話や応答をコピーする"},
+		{Name: "/permissions", Description: "権限（読むだけ、確認、Full Access）を選ぶ"},
 	}
 }
 

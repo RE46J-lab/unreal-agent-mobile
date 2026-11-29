@@ -38,7 +38,7 @@ struct ReplySheetView: View {
 
 /// 下から出すピッカー（仕様書 12.3）。
 ///
-/// 題、補足、選択肢を出す。`selection` に印を付ける。選択肢が空なら補足だけを出す。
+/// 題、補足、`detail`、選択肢を出す。`selection` に印を付ける。選択肢が空なら補足だけを出す。
 struct PickerSheetView: View {
     let picker: PickerReply
     /// `pick` の応答を待っている。選択肢は押せない（12.3）。
@@ -68,6 +68,11 @@ struct PickerSheetView: View {
                 Text(hint)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+            }
+            if let detail = picker.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.callout)
                     .multilineTextAlignment(.leading)
             }
             if !picker.options.isEmpty {

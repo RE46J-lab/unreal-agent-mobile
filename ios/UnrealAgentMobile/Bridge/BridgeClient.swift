@@ -109,6 +109,17 @@ nonisolated struct BridgeClient: Sendable {
         try await post(path: ["sessions", id, "pick"], body: PickBackBody(picker: picker))
     }
 
+    /// `POST /sessions/{id}/approvals/{operation}`（段階5の仕様書の 5.1、10.1）。
+    ///
+    /// 本文は `{"allow": <真偽>}`。真なら許可、偽なら拒否。応答は 4.5 の部品1つ。
+    /// `{operation}` はパスの1区切りとしてエスケープする（5.1）。
+    func decide(id: String, operation: String, allow: Bool) async throws -> CommandReply {
+        try await post(
+            path: ["sessions", id, "approvals", operation],
+            body: ApprovalBody(allow: allow)
+        )
+    }
+
     /// `GET /sessions/{id}/export?part=<部品の ID>`（仕様書 8.1、12.6）。
     ///
     /// 応答は `{"text": "…"}`。本文を返す。
@@ -215,6 +226,11 @@ nonisolated struct BridgeClient: Sendable {
     private nonisolated struct PickBackBody: Encodable {
         var picker: String
         var back = true
+    }
+
+    /// `POST /sessions/{id}/approvals/{operation}` の本文（段階5の仕様書の 5.1）。
+    private nonisolated struct ApprovalBody: Encodable {
+        var allow: Bool
     }
 
     /// `GET /sessions/{id}/export` の応答（8.1）。

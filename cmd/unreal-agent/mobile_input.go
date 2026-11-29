@@ -101,9 +101,14 @@ func mobileRunCommand(ctx context.Context, view *mobileView, inputID inbox.ID, l
 		return mobileNotice(mobileLevelInfo, "コマンドの一覧は、入力欄の左のボタンから開けます", false)
 	case "/view", "/detach":
 		return mobileNotice(mobileLevelInfo, "スマホでは使いません", false)
-	case "/permissions", "/analyze",
+	case "/analyze",
 		"/children", "/child", "/child-history", "/child-next", "/child-send", "/child-cancel", "/child-resume", "/child-retry":
 		return mobileNotice(mobileLevelInfo, "スマホではまだ使えません。PC の TUI で使ってください", false)
+	case "/permissions":
+		if len(parts) > 1 {
+			return mobileNotice(mobileLevelWarning, "使い方: /permissions", false)
+		}
+		return mobilePermissionPicker(view)
 	case "/model":
 		switch {
 		case len(parts) == 1:
