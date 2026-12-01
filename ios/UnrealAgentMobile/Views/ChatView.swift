@@ -7,12 +7,8 @@ import SwiftUI
 
 /// チャットの画面（仕様書 7章、11章、12章）。
 struct ChatView: View {
-    let client: BridgeClient
-    let sessionID: String
-    let sessionName: String
-
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var session: ChatSession
+    /// 開く・閉じるは入れ物（`SessionPagerView`）が扱う（仕様書 6.1）。ここでは受け取るだけ。
+    let session: ChatSession
     /// 本体の、いちばん上に見えている部品の id（7.6 で読んでいる位置を戻すのに使う）。
     @State private var topVisibleID: String?
     /// 末尾を見ているか（7.2）。
@@ -40,13 +36,6 @@ struct ChatView: View {
         }
     }
 
-    init(client: BridgeClient, sessionID: String, sessionName: String) {
-        self.client = client
-        self.sessionID = sessionID
-        self.sessionName = sessionName
-        _session = State(initialValue: ChatSession(client: client, id: sessionID, name: sessionName))
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -71,22 +60,6 @@ struct ChatView: View {
         .sheet(item: $bottomSheet) { kind in
             sheetContent(kind)
         }
-        .task {
-            await session.open()
-        }
-        .task {
-            await session.loadCommands()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active:
-                session.didBecomeActive()
-            case .background:
-                session.didEnterBackground()
-            default:
-                break
-            }
-        }
         .onChange(of: session.sheet) { _, reply in
             follow(reply != nil, kind: .reply)
         }
@@ -105,15 +78,12 @@ struct ChatView: View {
                 showPendingReply()
             }
         }
-        .onDisappear {
-            session.close()
-        }
     }
 
     /// 上部の題と副題（7.2、7.4）。
     private var header: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(sessionName)
+            Text(session.name)
                 .font(.headline)
                 .lineLimit(1)
                 .truncationMode(.tail)

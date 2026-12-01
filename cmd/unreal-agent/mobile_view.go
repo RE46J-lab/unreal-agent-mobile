@@ -21,6 +21,7 @@ import (
 	"github.com/unreallabsai/unreal-agent/harness/operation"
 	"github.com/unreallabsai/unreal-agent/harness/permission"
 	"github.com/unreallabsai/unreal-agent/harness/session"
+	"github.com/unreallabsai/unreal-agent/harness/viewer"
 )
 
 // The kinds of parts (8.1).
@@ -73,6 +74,11 @@ type mobileView struct {
 
 	// host carries the exchange with the Host the commands use (10章).
 	host mobileHost
+
+	// viewer is the client of 5.4: one per display, made with it and kept
+	// until the display ends, so the orchestration stream's child reads
+	// continue across connections.
+	viewer *viewer.Client
 
 	// permissions carries the exchange with the Host the approvals and the
 	// mode changes use (4章). Tests replace it to drive 5.2 in order.
@@ -767,4 +773,11 @@ func mobileRandomID() string {
 	text[23] = '-'
 	hex.Encode(text[24:36], raw[10:16])
 	return string(text[:])
+}
+
+// mobileNewViewer makes the viewer client of 5.4 together with the display.
+// It starts no goroutine and no exchange, so it is ready before any
+// connection can use it.
+func (v *mobileView) mobileNewViewer() {
+	v.viewer = viewer.NewClient(viewer.Remote{ParentID: v.name, Parent: v.reader, Call: v.host.Extension}, viewer.New(viewer.SubagentOptions()), nil)
 }

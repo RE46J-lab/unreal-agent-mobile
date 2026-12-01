@@ -131,9 +131,10 @@ type mobileBridge struct {
 	output io.Writer
 
 	// Hooks the tests replace (12).
-	binary    func(home string) (string, []string, error)
-	keepalive time.Duration
-	approval  time.Duration
+	binary        func(home string) (string, []string, error)
+	keepalive     time.Duration
+	orchestration time.Duration
+	approval      time.Duration
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -154,12 +155,13 @@ func newMobileBridge(home string, output io.Writer) *mobileBridge {
 			binary, err := mobileHostBinary(home)
 			return binary, nil, err
 		},
-		keepalive: 15 * time.Second, // 9.6
-		approval:  time.Second,      // 7.4
-		ctx:       ctx,
-		cancel:    cancel,
-		clients:   map[string]*gateway.Client{},
-		views:     map[string]*mobileView{},
+		keepalive:     15 * time.Second, // 9.6
+		orchestration: time.Second,      // 5.1, 10章
+		approval:      time.Second,      // 7.4
+		ctx:           ctx,
+		cancel:        cancel,
+		clients:       map[string]*gateway.Client{},
+		views:         map[string]*mobileView{},
 	}
 }
 
@@ -193,6 +195,9 @@ func (b *mobileBridge) keepView(target mobileTarget, client *gateway.Client) *mo
 	view := mobileNewView(b.ctx, id, session.ID(target.name), client, b.approval)
 	view.host = client
 	view.permissions = client
+	// 5.4: the display and its viewer client are made together, the host
+	// being set before the client reads it.
+	view.mobileNewViewer()
 	b.views[id] = view
 	return view
 }
@@ -349,6 +354,9 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			switch action {
 			case "open":
 				b.serveOpen(w, r, id)
+				return
+			case "orchestration":
+				b.serveOrchestration(w, r, id)
 				return
 			case "stream":
 				b.serveStream(w, r, id)

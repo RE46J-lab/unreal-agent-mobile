@@ -83,7 +83,7 @@ struct SessionListView: View {
             Section {
                 ForEach(model.sessions) { session in
                     NavigationLink {
-                        ChatView(client: client, sessionID: session.id, sessionName: session.name)
+                        SessionPagerView(client: client, sessionID: session.id, sessionName: session.name)
                     } label: {
                         SessionRow(session: session)
                     }

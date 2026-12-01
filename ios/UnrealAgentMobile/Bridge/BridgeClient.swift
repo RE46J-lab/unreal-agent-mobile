@@ -180,6 +180,15 @@ nonisolated struct BridgeClient: Sendable {
         return EventStream(request: withAuthorization(request), session: session)
     }
 
+    /// `GET /sessions/{id}/orchestration`（仕様書 5.2、6.3）。
+    ///
+    /// `update` を、変わるたびに送るストリーム。`{id}` はパスの1区切りとしてエスケープする。
+    /// 覚えた ID は使わない（6.3）。
+    func orchestrationStream(id: String) -> EventStream {
+        let request = URLRequest(url: url(path: ["sessions", id, "orchestration"]))
+        return EventStream(request: withAuthorization(request), session: session)
+    }
+
     /// 本文を読む。状態コードが 2xx でなければ `BridgeError` にする（9.3）。
     private func fetch(path: [String], query: [URLQueryItem] = []) async throws -> Data {
         try await fetch(URLRequest(url: url(path: path, query: query)))
