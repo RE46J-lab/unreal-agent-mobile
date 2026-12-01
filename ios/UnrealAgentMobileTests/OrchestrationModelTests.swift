@@ -234,6 +234,8 @@ struct OrchestrationModelTests {
     @MainActor
     func y6ReturnsToPairingOnUnauthorized() async throws {
         let tokenStore = RecordingTokenStore(value: "stored-token")
+        await PairingNoticeGate.shared.acquire()
+        defer { Task { await PairingNoticeGate.shared.release() } }
         let notices = PairingNoticeRecorder()
         defer { notices.stop() }
         OrchestrationStubURLProtocol.reset([

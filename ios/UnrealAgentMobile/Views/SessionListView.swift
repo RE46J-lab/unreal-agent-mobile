@@ -8,10 +8,14 @@ import Observation
 import SwiftUI
 
 /// セッションの一覧（仕様書 6章）。
+///
+/// 1件を選ぶと、画面を積まずに `onSelect` で呼び出し元に知らせる（6.1）。
 struct SessionListView: View {
     let client: BridgeClient
     /// 右上の「接続先」ボタンで呼ぶ。
     let onOpenConnect: () -> Void
+    /// 1件を選んだときに呼ぶ（6.1）。ID と名前を知らせる。
+    let onSelect: (_ id: String, _ name: String) -> Void
 
     @State private var model: SessionListModel
     @Environment(\.scenePhase) private var scenePhase
@@ -19,10 +23,12 @@ struct SessionListView: View {
     init(
         client: BridgeClient,
         tokenStore: DeviceTokenStore = KeychainDeviceToken(),
-        onOpenConnect: @escaping () -> Void
+        onOpenConnect: @escaping () -> Void,
+        onSelect: @escaping (_ id: String, _ name: String) -> Void
     ) {
         self.client = client
         self.onOpenConnect = onOpenConnect
+        self.onSelect = onSelect
         _model = State(initialValue: SessionListModel(client: client, tokenStore: tokenStore))
     }
 
@@ -82,11 +88,12 @@ struct SessionListView: View {
         } else {
             Section {
                 ForEach(model.sessions) { session in
-                    NavigationLink {
-                        SessionPagerView(client: client, sessionID: session.id, sessionName: session.name)
+                    Button {
+                        onSelect(session.id, session.name)
                     } label: {
                         SessionRow(session: session)
                     }
+                    .buttonStyle(.plain)
                     .contextMenu {
                         Text(session.workspace)
                     }

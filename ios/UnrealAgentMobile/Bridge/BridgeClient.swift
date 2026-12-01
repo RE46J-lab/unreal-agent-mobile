@@ -170,6 +170,14 @@ nonisolated struct BridgeClient: Sendable {
         }
     }
 
+    /// `GET /sessions/{id}/tools/{part}/{n}`（仕様書 6.4、6.5）。
+    ///
+    /// 応答は 5.3 の詳細。`{id}` と `{part}` はパスの1区切りとしてエスケープする（6.5）。
+    func toolDetail(id: String, part: String, index: Int) async throws -> ToolDetail {
+        let data = try await fetch(path: ["sessions", id, "tools", part, String(index)])
+        return try ToolDetail.decode(from: data)
+    }
+
     /// `GET /sessions/{id}/stream`（段階2の仕様書の 9章）。
     func stream(id: String, lastEventID: String?) -> EventStream {
         var request = URLRequest(url: url(path: ["sessions", id, "stream"]))

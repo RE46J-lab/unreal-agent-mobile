@@ -16,8 +16,8 @@ nonisolated enum PairingNotice {
     static let message = "この iPhone はペアリングされていないか、PC で無効にされました。もう一度ペアリングしてください"
 }
 
-/// 根の画面。URL とトークンの両方があれば一覧から、なければペアリングの画面から始める
-/// （仕様書 11.1、11.4）。
+/// 根の画面。URL とトークンの両方があれば一覧（`MainView`）から、なければ
+/// ペアリングの画面から始める（仕様書 11.1、11.4、段階8の 6.1）。
 struct ContentView: View {
     private let settings: BridgeSettings
     private let tokenStore: DeviceTokenStore
@@ -75,14 +75,14 @@ struct ContentView: View {
     @ViewBuilder
     private var root: some View {
         if let bridgeURL, let token {
-            SessionListView(
+            MainView(
                 client: BridgeClient(baseURL: bridgeURL, token: token),
                 tokenStore: tokenStore,
                 onOpenConnect: {
                     isShowingConnect = true
                 }
             )
-            // URL かトークンが変わったら、一覧を作り直す。右上の「接続先」から同じ URL で
+            // URL かトークンが変わったら、根を作り直す。右上の「接続先」から同じ URL で
             // ペアリングし直すと、トークンだけが変わる（仕様書 11.1）。
             .id("\(bridgeURL.absoluteString)#\(token)")
         } else {

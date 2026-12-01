@@ -37,8 +37,9 @@ struct PartRowView: View {
         switch part.payload {
         case .message(let message):
             MessagePartRow(message: message)
-        case .tools(let tools):
-            ToolsPartRow(tools: tools)
+        case .tools:
+            // 履歴では、まとまりが `tools` を出す（6.2）。
+            EmptyView()
         case .approval(let approval):
             ApprovalPartRow(approval: approval)
         case .draft(let draft):
@@ -177,42 +178,6 @@ struct MessagePartRow: View {
     }
 }
 
-/// `tools`。呼び出し1件を1行で出す（7.3）。
-struct ToolsPartRow: View {
-    let tools: ToolsPart
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(tools.calls.enumerated()), id: \.offset) { _, call in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: ToolCallStyle.symbol(for: call.status))
-                        .font(.caption2)
-                        .foregroundStyle(ToolCallStyle.color(for: call.status))
-                    Text(call.name)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                    if !call.target.isEmpty {
-                        Text(call.target)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 4)
-                    Text(ToolCallStyle.label(for: call.status))
-                        .font(.caption2)
-                        .foregroundStyle(ToolCallStyle.color(for: call.status))
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
 /// `tools` の状態の印と文言（7.3）。
 enum ToolCallStyle {
     static func label(for status: String) -> String {
@@ -223,6 +188,8 @@ enum ToolCallStyle {
             return "実行中"
         case "canceling":
             return "取消中"
+        case "approval":
+            return "承認待ち"
         case "completed":
             return "完了"
         case "failed":
@@ -242,6 +209,8 @@ enum ToolCallStyle {
             return "arrow.triangle.2.circlepath"
         case "canceling":
             return "stop.circle"
+        case "approval":
+            return "hand.raised"
         case "completed":
             return "checkmark.circle.fill"
         case "failed":
@@ -258,6 +227,8 @@ enum ToolCallStyle {
         case "ready":
             return .accentColor
         case "canceling":
+            return .orange
+        case "approval":
             return .orange
         case "completed":
             return .green

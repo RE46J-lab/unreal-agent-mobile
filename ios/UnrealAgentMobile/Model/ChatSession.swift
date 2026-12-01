@@ -96,7 +96,7 @@ final class ChatSession {
     /// 一覧を読んでいる（11.3）。
     private(set) var isLoadingCommands = false
 
-    private let client: BridgeClient
+    let client: BridgeClient
     /// トークンの保存先（仕様書 11.4）。401 を受けたら消す。
     private let tokenStore: DeviceTokenStore
     private let reconnectDelay: Duration

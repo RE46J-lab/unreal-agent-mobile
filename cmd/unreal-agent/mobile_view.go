@@ -281,7 +281,7 @@ func mobileParts(snapshot tui.Snapshot, permissions permission.ModeSnapshot) []m
 				calls = append(calls, mobileToolCallData{
 					Name:   mobilePartText(call.Name),
 					Target: mobilePartText(call.Target),
-					Status: mobilePartText(string(call.Status)),
+					Status: mobilePartText(string(mobileToolCallStatus(call, snapshot.Operations, permissions))),
 				})
 			}
 			value := mobileToolsData{ID: id, Kind: mobileKindTools, Calls: calls}

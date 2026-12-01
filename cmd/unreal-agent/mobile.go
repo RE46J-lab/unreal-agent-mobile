@@ -351,6 +351,12 @@ func (b *mobileBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				b.serveApproval(w, r, id, operation)
 				return
 			}
+			// The detail of one tool part is the rest of the route (5.2).
+			// net/http has decoded the path already, so it is passed on as it is.
+			if part, ok := strings.CutPrefix(action, "tools/"); ok {
+				b.serveToolDetail(w, r, id, part)
+				return
+			}
 			switch action {
 			case "open":
 				b.serveOpen(w, r, id)
@@ -475,6 +481,8 @@ var mobileErrorTable = map[string]struct {
 	"invalid_part":      {http.StatusBadRequest, "部品の指定が正しくありません"},
 	"picker_changed":    {http.StatusConflict, "選択肢が変わりました。コマンドを開き直してください"},
 	"not_exportable":    {http.StatusConflict, "この発言は共有もコピーもできません"},
+	"tool_not_found":    {http.StatusNotFound, "このツール実行は見つかりません"},
+	"tool_failed":       {http.StatusBadGateway, "ツール実行の詳細を読み込めませんでした"},
 	"unauthorized":      {http.StatusUnauthorized, "この端末はペアリングされていないか、PC で無効にされています。PC で unreal-agent mobile pair を実行して、ペアリングし直してください"},
 	"pair_failed":       {http.StatusUnauthorized, "ペアリングコードが違うか、期限が切れています。PC で unreal-agent mobile pair を実行し直してください"},
 	"pair_store_failed": {http.StatusInternalServerError, "端末を登録できませんでした。PC で確かめてから、unreal-agent mobile pair を実行し直してください"},

@@ -19,6 +19,10 @@ struct ChatView: View {
     @State private var bottomSheet: BottomSheet?
     /// 共有する中身（12.4）。`share` は開いたら閉じるので、ここに写してから出す。
     @State private var shareContent: ShareReply?
+    /// まとまりを開いているか（6.2）。まとまりの ID ごとに持つ。初めはすべて畳む。
+    @State private var openGroups = ToolGroupOpenState()
+    /// 詳細のシートに出す宛先（6.3、6.4）。nil なら閉じている。
+    @State private var toolDetail: ToolDetailTarget?
 
     private static let bottomID = "chat.bottom"
     private static let olderHistoryID = "chat.olderHistory"
@@ -122,17 +126,31 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     olderHistoryRow
                         .id(Self.olderHistoryID)
-                    ForEach(session.store.history) { part in
-                        PartRowView(
-                            part: part,
-                            canExport: session.canExport(part),
-                            onCopy: {
-                                copyPart(part)
-                            },
-                            onShare: {
-                                sharePart(part)
-                            }
-                        )
+                    ForEach(ToolGroups.rows(from: session.store.history)) { row in
+                        switch row {
+                        case .part(let part):
+                            PartRowView(
+                                part: part,
+                                canExport: session.canExport(part),
+                                onCopy: {
+                                    copyPart(part)
+                                },
+                                onShare: {
+                                    sharePart(part)
+                                }
+                            )
+                        case .group(let group):
+                            ToolGroupView(
+                                group: group,
+                                isOpen: openGroups.isOpen(group.id),
+                                onToggle: {
+                                    openGroups.toggle(group.id)
+                                },
+                                onOpenDetail: { target in
+                                    toolDetail = target
+                                }
+                            )
+                        }
                     }
                     if let draft = session.store.draft {
                         DraftPartRow(draft: draft)
@@ -160,6 +178,9 @@ struct ChatView: View {
             .defaultScrollAnchor(.bottom)
             .onChange(of: contentSignature) { _, _ in
                 followContentChange(proxy: proxy)
+            }
+            .sheet(item: $toolDetail) { target in
+                ToolDetailView(session: session, target: target)
             }
         }
     }
@@ -278,7 +299,7 @@ struct ChatView: View {
         if let target = restoreTargetID {
             // 古い履歴を足した。読んでいた部品を同じ位置に置き直す（7.6）。
             restoreTargetID = nil
-            proxy.scrollTo(target, anchor: .top)
+            proxy.scrollTo(restoredRowID(for: target), anchor: .top)
             return
         }
         guard isFollowingBottom else {
@@ -306,6 +327,16 @@ struct ChatView: View {
             return topVisibleID
         }
         return session.store.history.first?.id
+    }
+
+    /// 古い履歴を足した後に戻す行の ID（6.2）。
+    ///
+    /// 戻す先のまとまりが前に伸びて ID が変わったときは、もとの最初の部品を含む
+    /// まとまりに戻す。まとまりの ID は `g.` を除くと最初の部品の ID。
+    private func restoredRowID(for rowID: String) -> String {
+        let partID = rowID.hasPrefix("g.") ? String(rowID.dropFirst(2)) : rowID
+        let rows = ToolGroups.rows(from: session.store.history)
+        return ToolGroups.rowID(containingPartID: partID, in: rows) ?? rowID
     }
 
     private func retryOpen() {

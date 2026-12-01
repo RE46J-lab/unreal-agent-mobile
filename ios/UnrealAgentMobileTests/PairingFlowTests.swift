@@ -206,6 +206,8 @@ struct PairingFlowTests {
         settings.save(try #require(BridgeSettings.validate("http://127.0.0.1:8787")))
         settings.saveDeviceID("3f9a1c2e")
         let store = MemoryDeviceToken("old-token")
+        await PairingNoticeGate.shared.acquire()
+        defer { Task { await PairingNoticeGate.shared.release() } }
         let notices = PairingNoticeRecorder()
         defer { notices.stop() }
 
@@ -230,6 +232,8 @@ struct PairingFlowTests {
     @MainActor
     func w4OpenUnauthorizedDoesNotStartStream() async throws {
         let store = MemoryDeviceToken("old-token")
+        await PairingNoticeGate.shared.acquire()
+        defer { Task { await PairingNoticeGate.shared.release() } }
         let notices = PairingNoticeRecorder()
         defer { notices.stop() }
 
@@ -255,6 +259,8 @@ struct PairingFlowTests {
     @MainActor
     func w4InputUnauthorizedForgetsToken() async throws {
         let store = MemoryDeviceToken("old-token")
+        await PairingNoticeGate.shared.acquire()
+        defer { Task { await PairingNoticeGate.shared.release() } }
         let notices = PairingNoticeRecorder()
         defer { notices.stop() }
 
@@ -279,6 +285,8 @@ struct PairingFlowTests {
     @MainActor
     func w4StreamUnauthorizedDoesNotReconnect() async throws {
         let store = MemoryDeviceToken("old-token")
+        await PairingNoticeGate.shared.acquire()
+        defer { Task { await PairingNoticeGate.shared.release() } }
         let notices = PairingNoticeRecorder()
         defer { notices.stop() }
 
